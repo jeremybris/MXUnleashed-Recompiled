@@ -1,5 +1,7 @@
 # MX Unleashed - XBE Recomp
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 An unofficial native PC port of the original Xbox version of MX Unleashed (USA), made by static recompilation with [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp).
 
 > [!NOTE]
@@ -19,7 +21,7 @@ Work in progress. Checked with scripted input on Windows 11 with one PC:
 | Saving and loading | Works from Options > Load/Save Game, and at startup |
 | Sound | Music, effects and movie sound are produced and do not clip in recordings. Nobody has listened to them |
 
-Not checked yet: career, split screen, the Store beyond opening it, real controllers and rumble, longer play on the DirectX 11 and Vulkan renderers, texture tools, Fullscreen at other than the desktop's resolution, how HDR looks on an HDR display, and `release.bat`.
+Not checked yet: career, split screen, the Store beyond opening it, real controllers and rumble, longer play on the DirectX 11 and Vulkan renderers, texture tools, Fullscreen at other than the desktop's resolution, and how HDR looks on an HDR display.
 
 Known: menus have a black strip along the bottom. It is something the game draws itself.
 
@@ -74,6 +76,16 @@ Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble.
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
 
+## RecompLauncher
+
+`recomplauncher.json`, at the top of each release zip, lets [RecompLauncher](https://recomplauncher.com) set the game up: you pick your disc image or game folder, the launcher builds the game's code from it, and the settings show on the game's page. For that the exe takes:
+
+- `--game <path>` (or `--game=<path>`): your copy, a disc image (.iso) or the folder with `default.xbe`, in place of the `assets` folder.
+- `--prepare`: builds the game's code without a window, prints `progress <0-1> <text>` lines, and exits with 0 when it is built or already was.
+- `RECOMPLAUNCHER_DATA` in the environment: the folder for everything the game writes (`settings.toml`, `hdd` with the saves, `logs`, `CrashDumps`, `textures`, and `cache` for Vulkan's shader cache) instead of the exe's own folder.
+
+Without them nothing changes. Checked on Windows by running these commands as the launcher would, not yet in RecompLauncher itself, nor through Proton on Linux or the Steam Deck.
+
 ## System Requirements
 
 ### Minimum
@@ -105,5 +117,6 @@ Run `build.bat`. The first build recompiles the game and takes a while. The exe 
 
 - `config/game.toml` holds the library addresses. It was completed by hand, so do not write it again with `xbe_symbols`.
 - `src/game/hooks.cpp` holds the replaced game functions.
-- `sdk` is Xbox XBE Recomp at `d4a5888` with this port's fixes already in it (MIT, see `sdk/LICENSE`). `config/sdk-local-changes.patch` holds the same fixes as a patch: 30 fps pacing, two stream sound calls, shader programs loaded over the running one, depth in shaders that leave it unscaled, the HDTV cable that enables 480p and widescreen, the widescreen setting, the HDR sliders, the hidden mouse cursor and idle input for controller ports with nothing in them. The rest is debug output.
+- `sdk` is Xbox XBE Recomp at `d4a5888` with this port's fixes already in it (MIT, see `sdk/LICENSE`). `config/sdk-local-changes.patch` holds the same fixes as a patch: 30 fps pacing, two stream sound calls, shader programs loaded over the running one, depth in shaders that leave it unscaled, the HDTV cable that enables 480p and widescreen, the widescreen setting, the HDR sliders, the hidden mouse cursor idle input for controller ports with nothing in them, and `--game`, `--prepare` and `RECOMPLAUNCHER_DATA`. The rest is debug output.
+- `release.bat v1.0.0` packs `MXUnleashed-v1.0.0-Windows-x64.zip`, with `recomplauncher.json` at its top. When a setting is added or renamed, change that file too.
 - `tools/capture.ps1` runs the game with scripted input and saves frames. The input scripts it is given are kept in a local `analysis` folder that is not in the repository.
