@@ -825,7 +825,7 @@ void ClearLeftovers(const std::vector<Target>& targets) {
     std::error_code ec;
     for (const Target& target : targets) {
         fs::remove(CodeDll(*target.image), ec);
-        fs::remove(StampFile(*target.image), ec);
+        if (!ec) fs::remove(StampFile(*target.image), ec);  // a DLL in use stays, and its old stamp says it is out of date
         std::vector<fs::path> partial;
         for (auto& e : fs::directory_iterator(WorkDir(*target.image), ec))
             if (e.path().filename().wstring().find(L".tmp") != std::wstring::npos) partial.push_back(e.path());
