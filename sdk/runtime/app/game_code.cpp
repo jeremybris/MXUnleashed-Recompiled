@@ -154,7 +154,7 @@ fs::path CodeDll(const Image& image) { return ExeDir() / (image.exe + L".dll"); 
 // beside the DLL, so deleting the compiler folder keeps it
 fs::path StampFile(const Image& image) { return ExeDir() / (image.exe + L"_built.txt"); }
 std::wstring Quote(const fs::path& path) { return L"\"" + path.wstring() + L"\""; }
-fs::path CompileLog() { return ExeDir() / "logs" / "compile.log"; }
+fs::path CompileLog() { return DataDir() / "logs" / "compile.log"; }
 
 // keeps the failed step for the message the player sees; false, to return
 bool RecordFailure(const std::wstring& what) {
@@ -344,8 +344,11 @@ bool Translate(std::vector<Target>& targets, Processes& run) {
         fs::path work = WorkDir(*target.image);
         fs::path xbe = work / target.image->xbe;
         std::ofstream(xbe, std::ios::binary).write(reinterpret_cast<const char*>(target.xbe.data()), target.xbe.size());
-        std::wstring command = Quote(CompilerDir() / "xbe_recomp.exe") + L" " + Quote(target.image->config);
-        command += L" " + Quote(xbe) + L" " + Quote(work) + L" --xdk " + Quote(CompilerDir() / "xdk");
+        // paths from the work folder it runs in: it reads its arguments in the PC's code page, which may not have every
+        // character of the game's folder
+        fs::path config = fs::path("..") / ".." / "config" / target.image->config.filename();
+        std::wstring command = Quote(CompilerDir() / "xbe_recomp.exe") + L" " + Quote(config);
+        command += L" " + Quote(xbe.filename()) + L" . --xdk " + Quote(fs::path("..") / ".." / "xdk");
         HANDLE process = run.Start(command, work);
         if (!process) return RecordFailure(L"xbe_recomp.exe could not be started.");
         processes.push_back(process);
@@ -816,7 +819,91 @@ bool BuildWithWindow(std::vector<Target>& targets) {
     return ok && g_start;
 }
 
+// what an earlier build left, before a launcher's build: the DLL and then its stamp, so one cut short never looks
+// finished, and the half written files of one the launcher ended
+void ClearLeftovers(const std::vector<Target>& targets) {
+    std::error_code ec;
+    for (const Target& target : targets) {
+        fs::remove(CodeDll(*target.image), ec);
+        fs::remove(StampFile(*target.image), ec);
+        std::vector<fs::path> partial;
+        for (auto& e : fs::directory_iterator(WorkDir(*target.image), ec))
+            if (e.path().filename().wstring().find(L".tmp") != std::wstring::npos) partial.push_back(e.path());
+        for (auto& e : fs::directory_iterator(ExeDir(), ec))
+            if (e.path().filename().wstring().starts_with(target.image->exe + L".dll.tmp")) partial.push_back(e.path());
+        for (const fs::path& path : partial) fs::remove(path, ec);
+    }
+}
+
+// a line for the launcher: how far the build is, 0 to 1, and what it is doing
+std::string ProgressLine() {
+    Stage stage = g_progress.stage;
+    // translating and linking are the short ends of the bar
+    float at = stage == Stage::Translating ? 0.0f : stage == Stage::Compiling ? 0.02f + 0.96f * Fraction() : 0.99f;
+    char number[16];
+    std::snprintf(number, sizeof(number), "%.3f", at);
+    std::wstring text = StageText();
+    if (std::wstring left = TimeLeftText(); !left.empty()) text += L". " + left;
+    return std::string("progress ") + number + " " + Utf8(text);
+}
+
+// the build on its own thread, its progress printed from this one
+bool BuildWithLines(std::vector<Target>& targets) {
+    if (std::wstring blocker = Blocker(targets); !blocker.empty()) {
+        Say(Utf8(blocker));
+        return false;
+    }
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);  // no sleep while it works
+    ClearLeftovers(targets);
+    std::atomic<bool> finished{false};
+    bool ok = false;
+    std::thread worker([&] {
+        ok = Build(targets);
+        finished = true;
+    });
+    std::string last;
+    for (int64_t said = 0; !finished; Sleep(250)) {
+        std::string line = ProgressLine();
+        if (line == last && NowMs() - said < 60000) continue;  // one a minute at least, so it never looks stuck
+        Say(line);
+        last = line;
+        said = NowMs();
+    }
+    worker.join();
+    SetThreadExecutionState(ES_CONTINUOUS);
+    if (ok) {
+        Say("progress 1 The game's code is built");
+        return true;
+    }
+    if (std::wstring tail = CompileLogTail(); !tail.empty()) Say(Utf8(tail));
+    Say("Preparing the game failed. " + Utf8(g_failure) + " The full details are in logs\\compile.log.");
+    return false;
+}
+
 }  // namespace
+
+int PrepareGameCodeOnly(const GameFiles& game) {
+    std::wstring mutex_name = std::wstring(kGame.name) + L"-GameCode";
+    HANDLE lock = CreateMutexW(nullptr, FALSE, mutex_name.c_str());
+    WaitForSingleObject(lock, INFINITE);
+    std::vector<Image> images = Images();
+    std::vector<Target> stale = StaleTargets(game, images);
+    bool ok = stale.empty() || BuildWithLines(stale);
+    if (stale.empty()) {
+        // build.bat's DLL has no stamp, which the launcher looks for
+        for (const Image& image : images) {
+            Target target{&image};
+            std::error_code ec;
+            if (!fs::exists(StampFile(image), ec) && ReadXbe(game, image.xbe.c_str(), target.xbe) &&
+                StampFor(image, target.xbe, target.stamp))
+                std::ofstream(StampFile(image)) << target.stamp << "\n";
+        }
+        Say("progress 1 Already built");
+    }
+    ReleaseMutex(lock);
+    CloseHandle(lock);
+    return ok ? 0 : 1;
+}
 
 bool PrepareGameCode(const GameFiles& game) {
     // one build at a time: a second copy of the game started meanwhile waits for it, then finds the DLL current

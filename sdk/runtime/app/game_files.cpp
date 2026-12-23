@@ -72,10 +72,15 @@ std::string Sha1(const std::vector<uint8_t>& data) {
 }
 
 bool FindGame(GameFiles& game) {
-    fs::path assets = FindAssets();
+    // --game: that copy alone, a disc image or the folder with the xbe; else the assets folder
+    fs::path assets = FindAssets(), given = GameArg();
     std::vector<fs::path> isos;
     std::error_code ec;
-    if (!assets.empty())
+    if (!given.empty()) {
+        bool folder = fs::is_directory(given, ec);
+        assets = folder ? given : given.parent_path();
+        if (!folder) isos.push_back(given);
+    } else if (!assets.empty())
         for (auto& e : fs::directory_iterator(assets, ec)) {
             std::wstring ext = e.path().extension().wstring();
             std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });
@@ -105,7 +110,9 @@ bool FindGame(GameFiles& game) {
     };
 
     std::vector<uint8_t> xbe;
-    if (!assets.empty() && ReadHostFile(assets / IMAGE_XBE, xbe) && consider(assets, std::move(xbe), nullptr)) return true;
+    if (!assets.empty() && (given.empty() || isos.empty()) && ReadHostFile(assets / IMAGE_XBE, xbe) &&
+        consider(assets, std::move(xbe), nullptr))
+        return true;
     for (const fs::path& iso : isos) {
         auto disc = std::make_unique<kernel::Disc>();
         std::string error;
@@ -120,8 +127,16 @@ bool FindGame(GameFiles& game) {
         if (consider(iso, std::move(xbe), std::move(disc))) return true;
     }
 
+    if (PrepareMode()) {  // nobody to ask: the launcher shows the reason beside the player's pick
+        Say(other_name.empty() ? "wrong-input game That is not a copy of the game: it has no " IMAGE_XBE "."
+                               : "wrong-input game That is a different release of the game than this port was made for.");
+        return false;
+    }
     if (other_name.empty()) {
-        MessageBoxW(nullptr, kGame.missing, kGame.short_title, MB_ICONERROR);
+        std::wstring text = kGame.missing;
+        if (!given.empty())
+            text = given.wstring() + L" is not a copy of the game: it has no " + fs::path(IMAGE_XBE).wstring() + L".";
+        MessageBoxW(nullptr, text.c_str(), kGame.short_title, MB_ICONERROR);
         return false;
     }
     std::wstring text = other_name.filename().wstring() +

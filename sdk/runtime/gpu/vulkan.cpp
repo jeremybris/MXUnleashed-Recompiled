@@ -1257,10 +1257,10 @@ bool VulkanBackend::CreateLayouts() {
     return vkCreatePipelineLayout(device_, &li, nullptr, &layout_) == VK_SUCCESS;
 }
 
-// shadercache beside the exe, one file per exe; without one every pipeline is made from nothing
+// shadercache beside the exe, or cache in a launcher's data folder, one file per exe; without one every pipeline is made from nothing
 void VulkanBackend::OpenPipelineCache() {
     std::error_code ec;
-    std::filesystem::path dir = app::ExeDir() / "shadercache";
+    std::filesystem::path dir = app::DataDir() / (app::DataDir() == app::ExeDir() ? "shadercache" : "cache");
     std::filesystem::create_directories(dir, ec);
     wchar_t exe[MAX_PATH];
     GetModuleFileNameW(nullptr, exe, MAX_PATH);
