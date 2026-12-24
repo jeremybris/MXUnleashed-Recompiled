@@ -73,11 +73,8 @@ struct Perf {
 extern Perf g_perf;
 struct PerfScope {
     double& acc;
-    bool on = diag::Perf();
-    PerfClock::time_point t = on ? PerfClock::now() : PerfClock::time_point{};
-    ~PerfScope() {
-        if (on) acc += PerfMs(t);
-    }
+    PerfClock::time_point t = PerfClock::now();  // local change (MX Unleashed port): always timed, for the stutter log
+    ~PerfScope() { acc += PerfMs(t); }
 };
 
 // Depth is reversed in a 32 bit float buffer: 1 at the near clip, 0 at the far one, where a float keeps its finest

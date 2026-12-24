@@ -75,6 +75,8 @@ Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble.
 
 ### Miscellaneous
 - **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
+- **Shader Cache** - Shaders are kept in `shadercache` once built, so each one can hold up the game only the first time. It starts over with each new version of the game, and deleting the folder is safe.
+- **Stutter Log** - `logs/mxunleashed.log` gets a line for each frame that takes much longer than the ones before it, with what held it up. The log of the run before is kept as `mxunleashed_previous.log`.
 
 ## RecompLauncher
 
@@ -82,7 +84,7 @@ Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble.
 
 - `--game <path>` (or `--game=<path>`): your copy, a disc image (.iso) or the folder with `default.xbe`, in place of the `assets` folder.
 - `--prepare`: builds the game's code without a window, prints `progress <0-1> <text>` lines, and exits with 0 when it is built or already was.
-- `RECOMPLAUNCHER_DATA` in the environment: the folder for everything the game writes (`settings.toml`, `hdd` with the saves, `logs`, `CrashDumps`, `textures`, and `cache` for Vulkan's shader cache) instead of the exe's own folder.
+- `RECOMPLAUNCHER_DATA` in the environment: the folder for everything the game writes (`settings.toml`, `hdd` with the saves, `logs`, `CrashDumps`, `textures`, and `cache` for the shader cache) instead of the exe's own folder.
 
 Without them nothing changes. Checked on Windows by running these commands as the launcher would, not yet in RecompLauncher itself, nor through Proton on Linux or the Steam Deck.
 
@@ -117,6 +119,6 @@ Run `build.bat`. The first build recompiles the game and takes a while. The exe 
 
 - `config/game.toml` holds the library addresses. It was completed by hand, so do not write it again with `xbe_symbols`.
 - `src/game/hooks.cpp` holds the replaced game functions.
-- `sdk` is Xbox XBE Recomp at `d4a5888` with this port's fixes already in it (MIT, see `sdk/LICENSE`). `config/sdk-local-changes.patch` holds the same fixes as a patch: 30 fps pacing, two stream sound calls, shader programs loaded over the running one, depth in shaders that leave it unscaled, the HDTV cable that enables 480p and widescreen, the widescreen setting, the HDR sliders, the hidden mouse cursor idle input for controller ports with nothing in them, and `--game`, `--prepare` and `RECOMPLAUNCHER_DATA`. The rest is debug output.
+- `sdk` is Xbox XBE Recomp at `d4a5888` with this port's fixes already in it (MIT, see `sdk/LICENSE`). `config/sdk-local-changes.patch` holds the same fixes as a patch: 30 fps pacing, two stream sound calls, shader programs loaded over the running one, depth in shaders that leave it unscaled, the HDTV cable that enables 480p and widescreen, the widescreen setting, the HDR sliders, the hidden mouse cursor idle input for controller ports with nothing in them, `--game`, `--prepare` and `RECOMPLAUNCHER_DATA`, the stutter log, and the shader cache. The rest is debug output.
 - `release.bat v1.0.0` packs `MXUnleashed-v1.0.0-Windows-x64.zip`, with `recomplauncher.json` at its top. When a setting is added or renamed, change that file too.
 - `tools/capture.ps1` runs the game with scripted input and saves frames. The input scripts it is given are kept in a local `analysis` folder that is not in the repository.

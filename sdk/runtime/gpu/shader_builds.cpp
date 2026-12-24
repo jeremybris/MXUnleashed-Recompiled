@@ -8,6 +8,7 @@
 #include <thread>
 
 #include "core/log.h"
+#include "gpu/shader_cache.h"
 #include "gpu/shaders.h"
 
 using Microsoft::WRL::ComPtr;
@@ -98,6 +99,12 @@ uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char* 
         it->second.text = std::move(src);
         it->second.entry = entry;
         it->second.profile = profile;
+        // local change (MX Unleashed port): one a run before compiled is ready at once
+        if (ComPtr<ID3DBlob> code = shader_cache::FindCode(hash)) {
+            it->second.code = std::move(code);
+            it->second.text = {};
+            it->second.state = State::Done;
+        }
     }
     return hash;
 }
@@ -115,7 +122,9 @@ ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
     s.state = State::Compiling;
     lock.unlock();
     std::string errors;
-    ComPtr<ID3DBlob> code = compiler_(s.text, s.entry, s.profile, errors);
+    // local change (MX Unleashed port): a pipeline prepared at the start names shaders not registered yet
+    ComPtr<ID3DBlob> code = s.text.empty() ? shader_cache::FindCode(hash) : compiler_(s.text, s.entry, s.profile, errors);
+    if (code && !s.text.empty()) shader_cache::AddCode(hash, code.Get());
     if (!code) {
         LOGE("%s compile failed: %s", s.profile.c_str(), errors.c_str());
         LOGE("%s", s.text.c_str());

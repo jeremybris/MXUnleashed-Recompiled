@@ -69,6 +69,26 @@ index 9bd5e75..57a9955 100644
  void WaitForFocus();  // the title's thread, before a present: pause_on_focus_loss
  
  }  // namespace app
+diff --git a/runtime/app/focus_pause.cpp b/runtime/app/focus_pause.cpp
+index c3a3ce6..69732e5 100644
+--- a/runtime/app/focus_pause.cpp
++++ b/runtime/app/focus_pause.cpp
+@@ -10,6 +10,7 @@
+ 
+ #include "app/app.h"
+ #include "audio/audio.h"
++#include "core/diag.h"
+ #include "kernel/kernel.h"
+ 
+ namespace xnet {
+@@ -38,6 +39,7 @@ void WaitForFocus() {
+     audio::SetPaused(true);
+     kernel::HoldGuestTime(true);
+     while (ShouldPause()) Sleep(kPollMs);
++    diag::g_paused = true;  // local change (MX Unleashed port)
+     kernel::HoldGuestTime(false);
+     audio::SetPaused(false);
+ }
 diff --git a/runtime/app/game_code.cpp b/runtime/app/game_code.cpp
 index abdd1b7..8af6481 100644
 --- a/runtime/app/game_code.cpp
@@ -761,6 +781,39 @@ index 577cd69..b24807f 100644
  }
  
  float FrameAspect() {
+diff --git a/runtime/core/diag.h b/runtime/core/diag.h
+index f9dd243..4c84859 100644
+--- a/runtime/core/diag.h
++++ b/runtime/core/diag.h
+@@ -1,4 +1,6 @@
+ #pragma once
++#include <atomic>
++#include <cstdint>
+ #include <cstdlib>
+ #include <filesystem>
+ 
+@@ -20,4 +22,8 @@ inline const std::filesystem::path& CaptureDir() {
+     return dir;
+ }
+ 
++// local change (MX Unleashed port): for the stutter log
++inline std::atomic<uint64_t> g_file_ns{0}, g_file_bytes{0};  // the title's file reads
++inline std::atomic<bool> g_paused{false};                    // the title was held while its window had no focus
++
+ }  // namespace diag
+diff --git a/runtime/core/log.cpp b/runtime/core/log.cpp
+index 7e6507d..7288b0b 100644
+--- a/runtime/core/log.cpp
++++ b/runtime/core/log.cpp
+@@ -35,6 +35,8 @@ void Init(const std::string& dir, const std::string& prefix, bool append) {
+     fs::create_directories(dir, ec);
+     if (!kVerbose) {
+         g_path = (fs::path(dir) / (prefix + ".log")).string();
++        // local change (MX Unleashed port): the last run's log stays, as prefix_previous.log
++        if (!append) fs::rename(g_path, fs::path(dir) / (prefix + "_previous.log"), ec);
+         g_file = std::fopen(g_path.c_str(), append ? "a" : "w");
+         return;
+     }
 diff --git a/runtime/core/log.h b/runtime/core/log.h
 index ea8516c..5849c80 100644
 --- a/runtime/core/log.h
@@ -787,8 +840,22 @@ index ea8516c..5849c80 100644
  #else
  inline constexpr bool kVerbose = true;
  #endif
+diff --git a/runtime/gpu/backend.h b/runtime/gpu/backend.h
+index 1094c9b..a3d8129 100644
+--- a/runtime/gpu/backend.h
++++ b/runtime/gpu/backend.h
+@@ -89,6 +89,9 @@ inline std::atomic<uint64_t> g_perf_capture_ns{0}, g_perf_wait_ns{0}, g_perf_wai
+ inline std::atomic<uint64_t> g_perf_wait_kind_ns[6];  // read-back, resource, fence, flush, copy, next frame
+ inline std::atomic<uint64_t> g_perf_sync_late{0}, g_perf_sync_block{0};  // read-backs the title waited for, by cause
+ 
++// local change (MX Unleashed port): the render thread without work, and the title waiting for the GPU to finish a frame
++inline std::atomic<uint64_t> g_perf_idle_ns{0}, g_perf_title_gpu_ns{0};
++
+ // F3: save the next frame, every draw and target; stays set while the title presents nothing
+ inline std::atomic<bool> g_capture{false};
+ 
 diff --git a/runtime/gpu/backend_common.cpp b/runtime/gpu/backend_common.cpp
-index 4e403a7..756a73f 100644
+index 4e403a7..947cc8e 100644
 --- a/runtime/gpu/backend_common.cpp
 +++ b/runtime/gpu/backend_common.cpp
 @@ -1,5 +1,6 @@
@@ -798,7 +865,15 @@ index 4e403a7..756a73f 100644
  #include <d3d12.h>
  #include <wrl/client.h>
  
-@@ -23,6 +24,8 @@ namespace {
+@@ -13,6 +14,7 @@
+ #include "app/app.h"
+ #include "core/log.h"
+ #include "gpu/capture.h"
++#include "gpu/stutter.h"
+ #include "kernel/kernel.h"
+ #include "kernel/memory.h"
+ 
+@@ -23,6 +25,8 @@ namespace {
  constexpr float kSdrWhiteUnit = 0.08f;  // Windows' SDR white level: 1000 is 80 nits
  constexpr float kMaxPeakNits = 4000;     // brighter is a display without calibration reporting PQ's 10000
  std::atomic<bool> g_hdr_on{false};
@@ -807,7 +882,15 @@ index 4e403a7..756a73f 100644
  
  constexpr uint32_t kFmtD16 = 0x2C;     // D3DFMT_D16
  constexpr uint32_t kFmtLinD16 = 0x30;  // D3DFMT_LIN_D16
-@@ -881,6 +884,8 @@ void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const Dr
+@@ -814,6 +818,7 @@ void LogPerf() {
+              p.targets / n, p.rtups / n, p.shrinks / n, p.syncs / n, p.lates / n,
+              (unsigned long long)p.shaders, (unsigned long long)p.psos);
+         g_perf = Perf{};
++        PerfWasReset();  // local change (MX Unleashed port)
+         perf_start = PerfClock::now();
+         perf_frames = 0;
+     }
+@@ -881,6 +886,8 @@ void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const Dr
          }
      }
      fprintf(cap.file, "\n     quad %g %g %g %g", c.quad[0], c.quad[1], c.quad[2], c.quad[3]);
@@ -816,7 +899,7 @@ index 4e403a7..756a73f 100644
  }
  
  constexpr uint32_t kCapturedLevels = 3;  // below level 0
-@@ -923,6 +928,8 @@ void CaptureStages(CaptureLog& cap, const State& s, const DrawConstants& c) {
+@@ -923,6 +930,8 @@ void CaptureStages(CaptureLog& cap, const State& s, const DrawConstants& c) {
  
  // each shader once, as translated
  void CaptureShader(CaptureLog& cap, const char* kind, uint64_t key, const std::string& src) {
@@ -825,7 +908,7 @@ index 4e403a7..756a73f 100644
      if (!cap.shaders.insert(key).second) return;
      char name[48];
      snprintf(name, sizeof(name), "%s_%016llX.hlsl", kind, (unsigned long long)key);
-@@ -957,7 +964,9 @@ void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const Pso
+@@ -957,7 +966,9 @@ void WriteDrawLine(CaptureLog& cap, const State& s, const DrawCall& d, const Pso
  
  // small draws: their inputs and constants; every draw: its stages; then ends the draw's line
  void EndDrawLine(CaptureLog& cap, const State& s, const Assembled& a, uint32_t count, const DrawConstants& c) {
@@ -836,7 +919,7 @@ index 4e403a7..756a73f 100644
      CaptureStages(cap, s, c);
      fputc('\n', cap.file);
  }
-@@ -1073,6 +1082,8 @@ const HdrDisplay& HdrWatch::Update() {
+@@ -1073,6 +1084,8 @@ const HdrDisplay& HdrWatch::Update() {
      display_.on = found && desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
      if (found && desc.MaxLuminance > 0 && desc.MaxLuminance <= kMaxPeakNits) display_.peak = desc.MaxLuminance;
      display_.paper = SdrWhiteNits(mon);
@@ -845,7 +928,7 @@ index 4e403a7..756a73f 100644
      g_hdr_on = display_.on;
      LOGR("Display HDR: %s, peak %.0f nits, SDR white %.0f nits", display_.on ? "on" : "off", display_.peak,
           display_.paper);
-@@ -1081,6 +1092,13 @@ const HdrDisplay& HdrWatch::Update() {
+@@ -1081,6 +1094,13 @@ const HdrDisplay& HdrWatch::Update() {
  
  bool HdrOn() { return g_hdr_on; }
  
@@ -860,10 +943,24 @@ index 4e403a7..756a73f 100644
  
  // Machado 2009 simulation at full severity, then Fidaner's daltonize, which moves the difference the eye loses into
 diff --git a/runtime/gpu/backend_common.h b/runtime/gpu/backend_common.h
-index 3d2c655..1b3861e 100644
+index 3d2c655..2433624 100644
 --- a/runtime/gpu/backend_common.h
 +++ b/runtime/gpu/backend_common.h
-@@ -356,6 +356,12 @@ private:
+@@ -73,11 +73,8 @@ struct Perf {
+ extern Perf g_perf;
+ struct PerfScope {
+     double& acc;
+-    bool on = diag::Perf();
+-    PerfClock::time_point t = on ? PerfClock::now() : PerfClock::time_point{};
+-    ~PerfScope() {
+-        if (on) acc += PerfMs(t);
+-    }
++    PerfClock::time_point t = PerfClock::now();  // local change (MX Unleashed port): always timed, for the stutter log
++    ~PerfScope() { acc += PerfMs(t); }
+ };
+ 
+ // Depth is reversed in a 32 bit float buffer: 1 at the near clip, 0 at the far one, where a float keeps its finest
+@@ -356,6 +353,12 @@ private:
      HdrDisplay display_;
  };
  bool HdrOn();  // any thread: what the last look up found
@@ -890,10 +987,18 @@ index 3722752..9fabab8 100644
  
  void CallLog::Open(const std::filesystem::path& dir) {
 diff --git a/runtime/gpu/d3d11.cpp b/runtime/gpu/d3d11.cpp
-index 309601f..df0de8c 100644
+index 309601f..3361457 100644
 --- a/runtime/gpu/d3d11.cpp
 +++ b/runtime/gpu/d3d11.cpp
-@@ -2374,7 +2374,8 @@ void D3D11Backend::DrawHdr10Frame(Pic* shown) {
+@@ -36,6 +36,7 @@
+ #include "gpu/capture.h"
+ #include "gpu/render_hooks.h"
+ #include "gpu/shader_builds.h"
++#include "gpu/stutter.h"
+ #include "gpu/texturedumper.h"
+ #include "kernel/kernel.h"
+ #include "kernel/memory.h"
+@@ -2374,7 +2375,8 @@ void D3D11Backend::DrawHdr10Frame(Pic* shown) {
      SetBlitTarget(bb_rtv_.Get(), bb_w_, bb_h_);
      ID3D11ShaderResourceView* views[2] = {out_srv_[0].Get(), out_srv_[1].Get()};
      ctx_->PSSetShaderResources(0, 2, views);
@@ -903,11 +1008,83 @@ index 309601f..df0de8c 100644
      BindPass(*pass, c, sizeof(c));
      ctx_->Draw(3, 0);
      ID3D11ShaderResourceView* none[2] = {};
+@@ -2453,6 +2455,7 @@ void D3D11Backend::Present(const Surface& front) {
+     PollLate();
+     ReleaseOldTextures();
+     CountFps();
++    NoteFrame(!hold);  // local change (MX Unleashed port)
+     if (diag::Perf()) LogPerf();
+     ApplySettings();
+ }
 diff --git a/runtime/gpu/d3d12.cpp b/runtime/gpu/d3d12.cpp
-index 9fe2699..5dca871 100644
+index 9fe2699..cd847cd 100644
 --- a/runtime/gpu/d3d12.cpp
 +++ b/runtime/gpu/d3d12.cpp
-@@ -3024,7 +3024,8 @@ void D3D12Backend::DrawHdr10Frame(Pic* shown, D3D12_CPU_DESCRIPTOR_HANDLE bb) {
+@@ -37,7 +37,9 @@
+ #include "gpu/capture.h"
+ #include "gpu/render_hooks.h"
+ #include "gpu/shader_builds.h"
++#include "gpu/shader_cache.h"
+ #include "gpu/shaders.h"
++#include "gpu/stutter.h"
+ #include "gpu/texture.h"
+ #include "gpu/texturedumper.h"
+ #include "gpu/vertex.h"
+@@ -399,6 +401,8 @@ private:
+     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
+     ID3D12PipelineState* EnsurePipeline(const PsoKey& k, bool wait);
+     void PostPipeline(const PsoKey& k, uint64_t hash);
++    void BuildPipeline(const PsoKey& k, uint64_t hash);
++    void PreparePipelines();
+     void TakeBuiltPipelines();
+     ComPtr<ID3D12PipelineState> CreatePipeline(const PsoKey& k);
+     void FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) const;
+@@ -690,6 +694,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
+     LoadSettings();
+     Begin();
+     if (hooks_) hooks_->Reset(*this);
++    PreparePipelines();
+     LOGI("d3d12: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
+     return true;
+ }
+@@ -1744,6 +1749,10 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, bool wait) {
+ 
+ void D3D12Backend::PostPipeline(const PsoKey& k, uint64_t hash) {
+     unfinished_ = true;
++    BuildPipeline(k, hash);
++}
++
++void D3D12Backend::BuildPipeline(const PsoKey& k, uint64_t hash) {
+     if (!building_.insert(hash).second) return;
+     PostBuild([this, k, hash] {
+         ComPtr<ID3D12PipelineState> pso = CreatePipeline(k);
+@@ -1753,6 +1762,17 @@ void D3D12Backend::PostPipeline(const PsoKey& k, uint64_t hash) {
+     });
+ }
+ 
++// local change (MX Unleashed port): the pipelines of earlier runs, made before the title draws with them
++void D3D12Backend::PreparePipelines() {
++    size_t n = 0;
++    for (const PsoKey& k : shader_cache::Pipelines(shader_cache::Kind::D3D12)) {
++        if (k.samples > 1 && k.samples != msaa_) continue;  // of another antialiasing setting
++        BuildPipeline(k, Hash(&k, sizeof(k)));
++        n++;
++    }
++    if (n) LOGR("Shader cache: preparing %zu pipelines", n);
++}
++
+ void D3D12Backend::TakeBuiltPipelines() {
+     std::lock_guard lock(built_lock_);
+     built_ready_ = false;
+@@ -1777,6 +1797,7 @@ ComPtr<ID3D12PipelineState> D3D12Backend::CreatePipeline(const PsoKey& k) {
+     if (k.topo == uint32_t(Topology::Points)) ExpandPoints(d, k.sprite);
+     ComPtr<ID3D12PipelineState> pso;
+     if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) LOGE("d3d12: pipeline creation failed");
++    if (pso) shader_cache::AddPipeline(shader_cache::Kind::D3D12, k);  // local change (MX Unleashed port)
+     return pso;
+ }
+ 
+@@ -3024,7 +3045,8 @@ void D3D12Backend::DrawHdr10Frame(Pic* shown, D3D12_CPU_DESCRIPTOR_HANDLE bb) {
          src[i].res = out_[i].Get();
          src[i].state = &out_state_[i];
      }
@@ -917,6 +1094,293 @@ index 9fe2699..5dca871 100644
      DrawPass({.hlsl = kHdr10Hlsl, .in = {&src[0], &src[1]}, .constants = p, .bytes = sizeof(p)}, bb, bb_w_, bb_h_,
               kHdr10Format);
  }
+@@ -3121,6 +3143,7 @@ void D3D12Backend::Present(const Surface& front) {
+     ReleaseOldTextures();
+     ResetFrame();
+     CountFps();
++    NoteFrame(!hold);  // local change (MX Unleashed port)
+     if (diag::Perf()) LogPerf();
+     ApplySettings();
+ }
+diff --git a/runtime/gpu/render_thread.cpp b/runtime/gpu/render_thread.cpp
+index 8d642b8..8e59832 100644
+--- a/runtime/gpu/render_thread.cpp
++++ b/runtime/gpu/render_thread.cpp
+@@ -234,7 +234,9 @@ public:
+         // the title records one frame while the one before it draws, on the GPU too: a GPU bound frame rate then paces
+         // the game like a frame rate cap, and the frame times the game measures match the frames shown
+         Wait(last_present_, WaitFor::Frame, nullptr);
++        auto gpu = Clock::now();  // local change (MX Unleashed port)
+         if (presents_) inner_->WaitGpuFrame(presents_ - 1);
++        g_perf_title_gpu_ns += Ns(gpu);
+         presents_++;
+         last_present_ = id;
+         if (!live_) return;
+@@ -558,7 +560,9 @@ private:
+             Batch* b;
+             {
+                 std::unique_lock lock(m_);
++                auto idle = Clock::now();  // local change (MX Unleashed port)
+                 cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
++                g_perf_idle_ns += Ns(idle);
+                 if (queue_.empty()) break;
+                 b = queue_.front();
+                 queue_.pop_front();
+diff --git a/runtime/gpu/shader_builds.cpp b/runtime/gpu/shader_builds.cpp
+index 4284007..b92c5c7 100644
+--- a/runtime/gpu/shader_builds.cpp
++++ b/runtime/gpu/shader_builds.cpp
+@@ -8,6 +8,7 @@
+ #include <thread>
+ 
+ #include "core/log.h"
++#include "gpu/shader_cache.h"
+ #include "gpu/shaders.h"
+ 
+ using Microsoft::WRL::ComPtr;
+@@ -98,6 +99,12 @@ uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char*
+         it->second.text = std::move(src);
+         it->second.entry = entry;
+         it->second.profile = profile;
++        // local change (MX Unleashed port): one a run before compiled is ready at once
++        if (ComPtr<ID3DBlob> code = shader_cache::FindCode(hash)) {
++            it->second.code = std::move(code);
++            it->second.text = {};
++            it->second.state = State::Done;
++        }
+     }
+     return hash;
+ }
+@@ -115,7 +122,9 @@ ID3DBlob* ShaderBuilds::Code(uint64_t hash) {
+     s.state = State::Compiling;
+     lock.unlock();
+     std::string errors;
+-    ComPtr<ID3DBlob> code = compiler_(s.text, s.entry, s.profile, errors);
++    // local change (MX Unleashed port): a pipeline prepared at the start names shaders not registered yet
++    ComPtr<ID3DBlob> code = s.text.empty() ? shader_cache::FindCode(hash) : compiler_(s.text, s.entry, s.profile, errors);
++    if (code && !s.text.empty()) shader_cache::AddCode(hash, code.Get());
+     if (!code) {
+         LOGE("%s compile failed: %s", s.profile.c_str(), errors.c_str());
+         LOGE("%s", s.text.c_str());
+diff --git a/runtime/gpu/shader_cache.cpp b/runtime/gpu/shader_cache.cpp
+new file mode 100644
+index 0000000..bafde42
+--- /dev/null
++++ b/runtime/gpu/shader_cache.cpp
+@@ -0,0 +1,181 @@
++// local change (MX Unleashed port): see shader_cache.h
++#include "gpu/shader_cache.h"
++
++#include <d3dcompiler.h>
++#include <io.h>
++#include <share.h>
++
++#include <cstdio>
++#include <cstring>
++#include <filesystem>
++#include <unordered_map>
++#include <unordered_set>
++
++#include "app/app.h"
++#include "core/log.h"
++#include "gpu/backend_common.h"
++#include "gpu/shaders.h"
++
++using Microsoft::WRL::ComPtr;
++
++namespace gpu::shader_cache {
++
++namespace {
++
++constexpr uint32_t kMagic = 0x43485358;  // "XSHC"
++constexpr uint32_t kVersion = 1;
++constexpr uint32_t kMostBytes = 64u << 20;  // the file grows no further
++constexpr uint32_t kMostRecord = 4u << 20;
++
++struct FileHead {
++    uint32_t magic = kMagic;
++    uint32_t version = kVersion;
++    uint32_t built = 0;  // the exe's link time and size: another build may make other code from the same key
++    uint32_t image = 0;
++    uint32_t key = sizeof(PsoKey);
++    uint32_t zero = 0;
++};
++
++struct RecordHead {
++    uint32_t kind;
++    uint32_t size;
++    uint64_t hash;
++    uint64_t check;  // of kind, size, hash and the bytes
++};
++
++uint64_t Check(const RecordHead& r, const void* data) { return Hash(data, r.size, Hash(&r, offsetof(RecordHead, check))); }
++
++FileHead ThisBuild() {
++    const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
++    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
++    FileHead h;
++    h.built = nt->FileHeader.TimeDateStamp;
++    h.image = nt->OptionalHeader.SizeOfImage;
++    return h;
++}
++
++class Store {
++public:
++    Store() { Open(); }
++
++    ComPtr<ID3DBlob> Find(uint64_t hash) {
++        std::lock_guard lock(m_);
++        auto it = codes_.find(hash);
++        ComPtr<ID3DBlob> out;
++        if (it == codes_.end() || FAILED(D3DCreateBlob(it->second.size(), &out))) return nullptr;
++        std::memcpy(out->GetBufferPointer(), it->second.data(), it->second.size());
++        return out;
++    }
++
++    std::vector<PsoKey> Keys(Kind kind) {
++        std::lock_guard lock(m_);
++        std::vector<PsoKey> out;
++        for (const auto& [k, key] : keys_)
++            if (k == kind && codes_.count(key.vs) && codes_.count(key.ps)) out.push_back(key);
++        return out;
++    }
++
++    void Add(Kind kind, uint64_t hash, const void* data, size_t size) {
++        if (!size || size > kMostRecord) return;
++        std::lock_guard lock(m_);
++        const auto* p = static_cast<const uint8_t*>(data);
++        if (!Keep(kind, hash, p, uint32_t(size)) || !file_ || bytes_ + size > kMostBytes) return;
++        RecordHead r{uint32_t(kind), uint32_t(size), hash, 0};
++        r.check = Check(r, data);
++        std::vector<uint8_t> whole(sizeof(r) + size);
++        std::memcpy(whole.data(), &r, sizeof(r));
++        std::memcpy(whole.data() + sizeof(r), data, size);
++        Write(whole.data(), whole.size());
++    }
++
++private:
++    // false when it is there already
++    bool Keep(Kind kind, uint64_t hash, const uint8_t* p, uint32_t size) {
++        if (kind == Kind::Code) return codes_.try_emplace(hash, p, p + size).second;
++        if (size != sizeof(PsoKey) || !known_.insert(hash ^ uint64_t(kind)).second) return false;
++        PsoKey key;
++        std::memcpy(&key, p, sizeof(key));
++        keys_.emplace_back(kind, key);
++        return true;
++    }
++
++    void Write(const void* p, size_t n) {
++        if (std::fwrite(p, 1, n, file_) == n && !std::fflush(file_)) {
++            bytes_ += n;
++            return;
++        }
++        LOGE("shader cache: the disk takes no more, new shaders are not kept");
++        std::fclose(file_);
++        file_ = nullptr;
++    }
++
++    void Open() {
++        std::error_code ec;
++        std::filesystem::path dir = app::DataDir() / (app::DataDir() == app::ExeDir() ? "shadercache" : "cache");
++        std::filesystem::create_directories(dir, ec);
++        wchar_t exe[MAX_PATH];
++        GetModuleFileNameW(nullptr, exe, MAX_PATH);
++        std::filesystem::path path = dir / (std::filesystem::path(exe).stem().wstring() + L"_shaders.bin");
++        std::vector<uint8_t> data;
++        if (FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO)) {
++            uint64_t size = std::filesystem::file_size(path, ec);
++            if (!ec && size <= kMostBytes + kMostRecord) data.resize(size_t(size));
++            data.resize(std::fread(data.data(), 1, data.size(), f));
++            std::fclose(f);
++        }
++        size_t good = Load(data);
++        // a second copy of the game running at once reads the file and leaves the writing to the first
++        file_ = _wfsopen(path.c_str(), good ? L"r+b" : L"wb", _SH_DENYWR);
++        if (file_ && good) {
++            // what follows a damaged record goes
++            if (good < data.size()) _chsize(_fileno(file_), long(good));
++            std::fseek(file_, 0, SEEK_END);
++            bytes_ = good;
++        } else if (file_) {
++            FileHead head = ThisBuild();
++            Write(&head, sizeof(head));
++        }
++        LOGR("Shader cache: %zu shaders, %zu pipelines, %.1f MB", codes_.size(), keys_.size(), double(good) / 1048576);
++    }
++
++    // the bytes that are sound, 0 for a file to start over
++    size_t Load(const std::vector<uint8_t>& data) {
++        FileHead want = ThisBuild();
++        if (data.size() < sizeof(want) || std::memcmp(data.data(), &want, sizeof(want))) return 0;
++        size_t at = sizeof(want);
++        while (data.size() - at >= sizeof(RecordHead)) {
++            RecordHead r;
++            std::memcpy(&r, data.data() + at, sizeof(r));
++            const uint8_t* p = data.data() + at + sizeof(r);
++            if (r.kind > uint32_t(Kind::Vulkan) || r.size > kMostRecord || data.size() - at - sizeof(r) < r.size ||
++                Check(r, p) != r.check)
++                break;
++            Keep(Kind(r.kind), r.hash, p, r.size);
++            at += sizeof(r) + r.size;
++        }
++        return at;
++    }
++
++    std::mutex m_;
++    FILE* file_ = nullptr;
++    size_t bytes_ = 0;
++    std::unordered_map<uint64_t, std::vector<uint8_t>> codes_;
++    std::vector<std::pair<Kind, PsoKey>> keys_;
++    std::unordered_set<uint64_t> known_;  // keys_ by hash
++};
++
++// never freed: build threads may still run when the process exits
++Store& Get() {
++    static Store* s = new Store;
++    return *s;
++}
++
++}  // namespace
++
++ComPtr<ID3DBlob> FindCode(uint64_t hash) { return Get().Find(hash); }
++void AddCode(uint64_t hash, ID3DBlob* code) { Get().Add(Kind::Code, hash, code->GetBufferPointer(), code->GetBufferSize()); }
++
++std::vector<PsoKey> Pipelines(Kind kind) { return Get().Keys(kind); }
++void AddPipeline(Kind kind, const PsoKey& key) { Get().Add(kind, Hash(&key, sizeof(key)), &key, sizeof(key)); }
++
++}  // namespace gpu::shader_cache
+diff --git a/runtime/gpu/shader_cache.h b/runtime/gpu/shader_cache.h
+new file mode 100644
+index 0000000..e9a33d3
+--- /dev/null
++++ b/runtime/gpu/shader_cache.h
+@@ -0,0 +1,26 @@
++#pragma once
++#include <cstdint>
++#include <vector>
++
++#include "gpu/shader_builds.h"
++
++// local change (MX Unleashed port): compiled shaders and the pipelines made of them, kept on disk between runs.
++// shadercache\<exe>_shaders.bin beside the exe, or cache in a launcher's data folder. Records are added as they are
++// made, each with a checksum, so a run killed meanwhile loses the last one at most. Another build of the exe starts
++// the file over. Any thread.
++namespace gpu {
++struct PsoKey;
++}
++
++namespace gpu::shader_cache {
++
++// by ShaderBuilds' hash, which covers the source, the entry point and the profile
++Microsoft::WRL::ComPtr<ID3DBlob> FindCode(uint64_t hash);  // null when there is none
++void AddCode(uint64_t hash, ID3DBlob* code);
++
++enum class Kind : uint32_t { Code, D3D12, Vulkan };
++// PsoKeys the renderer made pipelines from; keys with shaders the file lacks are left out
++std::vector<PsoKey> Pipelines(Kind kind);
++void AddPipeline(Kind kind, const PsoKey& key);
++
++}  // namespace gpu::shader_cache
 diff --git a/runtime/gpu/shaders.cpp b/runtime/gpu/shaders.cpp
 index 4f0027a..fb748ca 100644
 --- a/runtime/gpu/shaders.cpp
@@ -947,6 +1411,195 @@ index 4f0027a..fb748ca 100644
      return clip.z < 0 || clip.w < 0 || clip.z == clip.w ? ClipDots{} : clip;
  }
  
+diff --git a/runtime/gpu/stutter.cpp b/runtime/gpu/stutter.cpp
+new file mode 100644
+index 0000000..4908d8a
+--- /dev/null
++++ b/runtime/gpu/stutter.cpp
+@@ -0,0 +1,166 @@
++// local change (MX Unleashed port): the stutter log. A frame that stays on screen much longer than the ones before it
++// gets a line in the log: how long, and what took more time than usual meanwhile.
++#include "gpu/stutter.h"
++
++#include <algorithm>
++#include <array>
++#include <cstdio>
++#include <string>
++
++#include "core/diag.h"
++#include "core/log.h"
++#include "gpu/backend.h"
++#include "gpu/backend_common.h"
++
++namespace gpu {
++
++namespace {
++
++constexpr double kTimesUsual = 1.5;  // with vsync the first missed refresh is 2 times the usual at least
++constexpr double kOverUsual = 6;     // milliseconds, for high frame rates
++constexpr size_t kHistory = 60;      // frames the usual time is the median of
++constexpr size_t kMinHistory = 30;
++constexpr int kLinesInARow = 4;    // of slow frames; the rest of a slow stretch shares one line
++constexpr int kMostLines = 2000;  // a run
++
++enum Part { Shaders, Textures, ReadBack, Gpu, Display, Drawing, Game, Rest, kParts };
++constexpr const char* kPartNames[kParts] = {
++    "building shaders",         "loading textures", "reading a picture back from the graphics card",
++    "the graphics card",        "the display",      "drawing",
++    "waiting for the game",     "other work",
++};
++
++using Parts = std::array<double, kParts>;
++
++// summed since the last frame shown; a frame held back for shaders adds to the next one
++struct Totals {
++    double compile = 0, texup = 0, sync = 0, wait = 0, swap = 0, draw = 0;
++    uint64_t psos = 0, newtex = 0, texup_bytes = 0;
++};
++
++Totals Read(const Perf& p) {
++    return {p.compile, p.texup, p.sync, p.wait, p.swap, p.draw + p.clear + p.copy, p.psos, p.newtex, p.texup_bytes};
++}
++
++void AddSince(Totals& sum, const Totals& now, const Totals& then) {
++    sum.compile += now.compile - then.compile;
++    sum.texup += now.texup - then.texup;
++    sum.sync += now.sync - then.sync;
++    sum.wait += now.wait - then.wait;
++    sum.swap += now.swap - then.swap;
++    sum.draw += now.draw - then.draw;
++    sum.psos += now.psos - then.psos;
++    sum.newtex += now.newtex - then.newtex;
++    sum.texup_bytes += now.texup_bytes - then.texup_bytes;
++}
++
++// all but the last three: the render thread's, or whichever thread presents
++Totals g_then, g_sum;
++PerfClock::time_point g_shown, g_held_from;
++int g_held = 0;
++std::array<double, kHistory> g_history;
++size_t g_frames = 0;
++Parts g_usual{};
++int g_in_a_row = 0;
++double g_row_rest = 0;
++int g_lines = 0;
++std::atomic<uint32_t> g_count{0};
++std::atomic<double> g_worst{0}, g_played{0};  // milliseconds
++
++double Median() {
++    std::array<double, kHistory> h = g_history;
++    auto end = h.begin() + ptrdiff_t(std::min(g_frames, kHistory));
++    auto mid = h.begin() + (end - h.begin()) / 2;
++    std::nth_element(h.begin(), mid, end);
++    return *mid;
++}
++
++double TakeMs(std::atomic<uint64_t>& ns) { return double(ns.exchange(0)) / 1e6; }
++
++void Report(double ms, double usual, const Parts& parts, double held_ms, double file_ms, double file_mb) {
++    // frames held back did their usual work too
++    auto over = [&](size_t i) { return parts[i] - g_usual[i] * (g_held + 1); };
++    size_t lead = 0;
++    for (size_t i = 1; i < kParts; i++)
++        if (over(i) > over(lead)) lead = i;
++    const char* why = kPartNames[lead];
++    if (lead == Game && file_ms > over(Game) / 2) why = "reading the game's files";
++    std::string more;
++    char s[128];
++    auto add = [&](const char* fmt, auto... v) {
++        std::snprintf(s, sizeof(s), fmt, v...);
++        more += s;
++    };
++    for (size_t i = 0; i < kParts; i++)
++        if (parts[i] >= 1) add("%s%s %.1f", more.empty() ? "" : ", ", kPartNames[i], parts[i]);
++    if (g_held) add("; %d frames held back %.1f ms for new shaders", g_held, held_ms);
++    if (g_sum.psos) add("; %llu shader sets built", (unsigned long long)g_sum.psos);
++    if (g_sum.newtex) add("; %llu new textures", (unsigned long long)g_sum.newtex);
++    if (g_sum.texup_bytes >= 1 << 16) add("; %.1f MB of textures loaded", double(g_sum.texup_bytes) / 1048576);
++    if (file_mb >= 0.01) add("; %.2f MB of files read in %.1f ms", file_mb, file_ms);
++    LOGR("stutter: %.1f ms, usually %.1f, mostly %s | ms: %s", ms, usual, why, more.c_str());
++}
++
++}  // namespace
++
++void PerfWasReset() { g_then = {}; }
++
++void NoteFrame(bool shown) {
++    auto now = PerfClock::now();
++    Totals t = Read(g_perf);
++    AddSince(g_sum, t, g_then);
++    g_then = t;
++    if (!shown) {
++        if (!g_held++) g_held_from = now;
++        return;
++    }
++    double ms = std::chrono::duration<double, std::milli>(now - g_shown).count();
++    double idle = TakeMs(g_perf_idle_ns), title_gpu = std::min(TakeMs(g_perf_title_gpu_ns), idle);
++    double file_ms = TakeMs(diag::g_file_ns), file_mb = double(diag::g_file_bytes.exchange(0)) / 1048576;
++    double held_ms = g_held ? std::chrono::duration<double, std::milli>(now - g_held_from).count() : 0;
++    bool first = g_shown == PerfClock::time_point{};
++    g_shown = now;
++    // a pause is not the game's: the next frame starts afresh
++    if (!diag::g_paused.exchange(false) && !first) {
++        Parts p{};
++        p[Shaders] = std::max(g_sum.compile, held_ms);
++        p[Textures] = g_sum.texup;
++        p[ReadBack] = g_sum.sync;
++        p[Gpu] = g_sum.wait + title_gpu;
++        p[Display] = g_sum.swap;
++        p[Drawing] = std::max(0.0, g_sum.draw - g_sum.compile - g_sum.texup);
++        p[Game] = idle - title_gpu;
++        double known = g_sum.compile;  // what was held back is time the other parts are in as well
++        for (size_t i = Textures; i < Rest; i++) known += p[i];
++        p[Rest] = std::max(0.0, ms - known);
++
++        double usual = g_frames >= kMinHistory ? Median() : 0;
++        g_played.store(g_played.load() + ms);
++        if (usual && ms > usual * kTimesUsual && ms > usual + kOverUsual) {
++            g_count++;
++            if (ms > g_worst) g_worst = ms;
++            if (g_in_a_row++ < kLinesInARow) {
++                if (g_lines++ < kMostLines) Report(ms, usual, p, held_ms, file_ms, file_mb);
++            } else {
++                g_row_rest += ms;
++            }
++        } else {
++            if (g_in_a_row > kLinesInARow && g_lines++ < kMostLines)
++                LOGR("stutter: %d more slow frames followed, %.0f ms", g_in_a_row - kLinesInARow, g_row_rest);
++            g_in_a_row = 0;
++            g_row_rest = 0;
++            double k = g_frames ? 0.05 : 1;
++            for (size_t i = 0; i < kParts; i++) g_usual[i] += (p[i] - g_usual[i]) * k;
++        }
++        g_history[g_frames++ % kHistory] = ms;
++    }
++    g_sum = {};
++    g_held = 0;
++}
++
++void LogStutters() {
++    if (g_played <= 0) return;
++    LOGR("Stutters: %u in %.1f minutes, the longest %.1f ms", g_count.load(), g_played / 60000, g_worst.load());
++}
++
++}  // namespace gpu
+diff --git a/runtime/gpu/stutter.h b/runtime/gpu/stutter.h
+new file mode 100644
+index 0000000..51c56e9
+--- /dev/null
++++ b/runtime/gpu/stutter.h
+@@ -0,0 +1,11 @@
++#pragma once
++
++// local change (MX Unleashed port): the stutter log
++namespace gpu {
++
++// after each present, on the thread that made it; not shown: the frame was held back for shaders still being built
++void NoteFrame(bool shown);
++void PerfWasReset();  // g_perf starts from nothing again
++void LogStutters();   // the run's count, at exit
++
++}  // namespace gpu
 diff --git a/runtime/gpu/texturedumper.cpp b/runtime/gpu/texturedumper.cpp
 index a5310aa..fb5e438 100644
 --- a/runtime/gpu/texturedumper.cpp
@@ -961,10 +1614,37 @@ index a5310aa..fb5e438 100644
      if (now.dumping) {
          g.dump_dir = root / "dumps";
 diff --git a/runtime/gpu/vulkan.cpp b/runtime/gpu/vulkan.cpp
-index 009b9c8..6176aa4 100644
+index 009b9c8..3ed52a2 100644
 --- a/runtime/gpu/vulkan.cpp
 +++ b/runtime/gpu/vulkan.cpp
-@@ -1257,10 +1257,10 @@ bool VulkanBackend::CreateLayouts() {
+@@ -31,7 +31,9 @@
+ #include "gpu/capture.h"
+ #include "gpu/render_hooks.h"
+ #include "gpu/shader_builds.h"
++#include "gpu/shader_cache.h"
+ #include "gpu/spirv.h"
++#include "gpu/stutter.h"
+ #include "gpu/texturedumper.h"
+ #include "kernel/kernel.h"
+ #include "kernel/memory.h"
+@@ -712,6 +714,8 @@ private:
+     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
+     VkPipeline EnsurePipeline(const PsoKey& k, bool wait);
+     void PostPipeline(const PsoKey& k, uint64_t hash);
++    void BuildPipeline(const PsoKey& k, uint64_t hash);
++    void PreparePipelines();
+     void TakeBuiltPipelines();
+     VkPipeline CreatePipeline(const PsoKey& k);
+     VkShaderModule EnsurePointShader(bool sprite);
+@@ -986,6 +990,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
+         hooks_->Settings();
+         hooks_->Reset(*this);
+     }
++    PreparePipelines();
+     return true;
+ }
+ 
+@@ -1257,10 +1262,10 @@ bool VulkanBackend::CreateLayouts() {
      return vkCreatePipelineLayout(device_, &li, nullptr, &layout_) == VK_SUCCESS;
  }
  
@@ -977,7 +1657,44 @@ index 009b9c8..6176aa4 100644
      std::filesystem::create_directories(dir, ec);
      wchar_t exe[MAX_PATH];
      GetModuleFileNameW(nullptr, exe, MAX_PATH);
-@@ -3506,7 +3506,9 @@ void VulkanBackend::DrawHdr10Frame(const Image* shown, Image& bb) {
+@@ -2628,6 +2633,10 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, bool wait) {
+ 
+ void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
+     unfinished_ = true;
++    BuildPipeline(k, hash);
++}
++
++void VulkanBackend::BuildPipeline(const PsoKey& k, uint64_t hash) {
+     if (!building_.insert(hash).second) return;
+     PostBuild([this, k, hash] {
+         VkPipeline p = CreatePipeline(k);
+@@ -2637,6 +2646,17 @@ void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
+     });
+ }
+ 
++// local change (MX Unleashed port): the pipelines of earlier runs, made before the title draws with them
++void VulkanBackend::PreparePipelines() {
++    size_t n = 0;
++    for (const PsoKey& k : shader_cache::Pipelines(shader_cache::Kind::Vulkan)) {
++        if (k.samples > 1 && k.samples != msaa_) continue;  // of another antialiasing setting
++        BuildPipeline(k, Hash(&k, sizeof(k)));
++        n++;
++    }
++    if (n) LOGR("Shader cache: preparing %zu pipelines", n);
++}
++
+ void VulkanBackend::TakeBuiltPipelines() {
+     std::lock_guard lock(built_lock_);
+     built_ready_ = false;
+@@ -2716,6 +2736,7 @@ VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k) {
+                         .dynamic = std::span(kDrawDynamic, dynamic), .samples = k.samples};
+     VkPipeline p = CreateGraphicsPipeline(parts);
+     if (!p) LOGE("vulkan: pipeline creation failed");
++    if (p) shader_cache::AddPipeline(shader_cache::Kind::Vulkan, k);  // local change (MX Unleashed port)
+     return p;
+ }
+ 
+@@ -3506,7 +3527,9 @@ void VulkanBackend::DrawHdr10Frame(const Image* shown, Image& bb) {
      Transition(out_[1], kReadOnly);
      SetBlitTarget(bb);
      const VkImageView views[kStages] = {out_[0].view, out_[1].view};
@@ -988,6 +1705,65 @@ index 009b9c8..6176aa4 100644
      DrawFullScreen(p, c, sizeof(c), views);
  }
  
+@@ -3631,6 +3654,7 @@ void VulkanBackend::Present(const Surface& front) {
+     ResetFrame();
+     ReleaseOldTextures();
+     CountFps();
++    NoteFrame(show);  // local change (MX Unleashed port)
+     if (diag::Perf()) LogPerf();
+     ApplySettings();
+     if (cache_unsaved_ && std::chrono::steady_clock::now() - cache_t_.load() > kCacheIdle) SavePipelineCache();
+diff --git a/runtime/kernel/boot.cpp b/runtime/kernel/boot.cpp
+index de6a73f..d1ccab7 100644
+--- a/runtime/kernel/boot.cpp
++++ b/runtime/kernel/boot.cpp
+@@ -4,6 +4,7 @@
+ #include <fstream>
+ 
+ #include "app/app.h"
++#include "gpu/stutter.h"
+ #include "kernel/kernel.h"
+ 
+ #ifndef NOMINMAX
+@@ -266,6 +267,7 @@ void Relaunch(const char* exe) {
+ }
+ 
+ void Shutdown(int code) {
++    gpu::LogStutters();  // local change (MX Unleashed port)
+     LOGR("Exit (%d)", code);
+     logx::Flush();
+     std::_Exit(code);
+diff --git a/runtime/kernel/files.cpp b/runtime/kernel/files.cpp
+index 4b54cdd..2cb730a 100644
+--- a/runtime/kernel/files.cpp
++++ b/runtime/kernel/files.cpp
+@@ -6,6 +6,7 @@
+ #include <fstream>
+ #include <map>
+ 
++#include "core/diag.h"
+ #include "kernel/disc.h"
+ #include "kernel/kernel.h"
+ #include "kernel/exports.h"
+@@ -489,6 +490,7 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
+     uint64_t pos = Offset(*f, off);
+     if (f->fp) Seek(f->fp, pos);
+     uint32_t n = 0;
++    auto start = std::chrono::steady_clock::now();  // local change (MX Unleashed port)
+     while (n < len) {
+         uint32_t at = pages ? R32(pages + n / 0x1000 * 8) + n % 0x1000 : buf + n;
+         uint32_t chunk = pages ? std::min(len - n, 0x1000 - n % 0x1000) : len;
+@@ -498,6 +500,10 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
+         n += uint32_t(done);
+         if (done < chunk) break;
+     }
++    if (!write) {
++        diag::g_file_ns += uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - start).count());
++        diag::g_file_bytes += n;
++    }
+     f->pos = pos + n;
+     if (write && n < len) return Finish(*f, 0xC000007F, n, event, apc, apc_ctx, iosb);  // disk full
+     if (!write && len && !n) return Finish(*f, kEndOfFile, 0, event, apc, apc_ctx, iosb);
 diff --git a/runtime/kernel/xboxkrnl.cpp b/runtime/kernel/xboxkrnl.cpp
 index a1f1b1a..1259a06 100644
 --- a/runtime/kernel/xboxkrnl.cpp

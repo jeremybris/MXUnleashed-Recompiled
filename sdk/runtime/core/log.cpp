@@ -35,6 +35,8 @@ void Init(const std::string& dir, const std::string& prefix, bool append) {
     fs::create_directories(dir, ec);
     if (!kVerbose) {
         g_path = (fs::path(dir) / (prefix + ".log")).string();
+        // local change (MX Unleashed port): the last run's log stays, as prefix_previous.log
+        if (!append) fs::rename(g_path, fs::path(dir) / (prefix + "_previous.log"), ec);
         g_file = std::fopen(g_path.c_str(), append ? "a" : "w");
         return;
     }

@@ -37,7 +37,9 @@
 #include "gpu/capture.h"
 #include "gpu/render_hooks.h"
 #include "gpu/shader_builds.h"
+#include "gpu/shader_cache.h"
 #include "gpu/shaders.h"
+#include "gpu/stutter.h"
 #include "gpu/texture.h"
 #include "gpu/texturedumper.h"
 #include "gpu/vertex.h"
@@ -399,6 +401,8 @@ private:
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     ID3D12PipelineState* EnsurePipeline(const PsoKey& k, bool wait);
     void PostPipeline(const PsoKey& k, uint64_t hash);
+    void BuildPipeline(const PsoKey& k, uint64_t hash);
+    void PreparePipelines();
     void TakeBuiltPipelines();
     ComPtr<ID3D12PipelineState> CreatePipeline(const PsoKey& k);
     void FillPipelineDesc(const PsoKey& k, ID3DBlob* vs, ID3DBlob* ps, D3D12_GRAPHICS_PIPELINE_STATE_DESC& d) const;
@@ -690,6 +694,7 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     LoadSettings();
     Begin();
     if (hooks_) hooks_->Reset(*this);
+    PreparePipelines();
     LOGI("d3d12: %ux%u guest, %ux%u window, render scale %.3f", width, height, bb_w_, bb_h_, scale_);
     return true;
 }
@@ -1744,6 +1749,10 @@ ID3D12PipelineState* D3D12Backend::EnsurePipeline(const PsoKey& k, bool wait) {
 
 void D3D12Backend::PostPipeline(const PsoKey& k, uint64_t hash) {
     unfinished_ = true;
+    BuildPipeline(k, hash);
+}
+
+void D3D12Backend::BuildPipeline(const PsoKey& k, uint64_t hash) {
     if (!building_.insert(hash).second) return;
     PostBuild([this, k, hash] {
         ComPtr<ID3D12PipelineState> pso = CreatePipeline(k);
@@ -1751,6 +1760,17 @@ void D3D12Backend::PostPipeline(const PsoKey& k, uint64_t hash) {
         built_.emplace_back(hash, std::move(pso));
         built_ready_ = true;
     });
+}
+
+// local change (MX Unleashed port): the pipelines of earlier runs, made before the title draws with them
+void D3D12Backend::PreparePipelines() {
+    size_t n = 0;
+    for (const PsoKey& k : shader_cache::Pipelines(shader_cache::Kind::D3D12)) {
+        if (k.samples > 1 && k.samples != msaa_) continue;  // of another antialiasing setting
+        BuildPipeline(k, Hash(&k, sizeof(k)));
+        n++;
+    }
+    if (n) LOGR("Shader cache: preparing %zu pipelines", n);
 }
 
 void D3D12Backend::TakeBuiltPipelines() {
@@ -1777,6 +1797,7 @@ ComPtr<ID3D12PipelineState> D3D12Backend::CreatePipeline(const PsoKey& k) {
     if (k.topo == uint32_t(Topology::Points)) ExpandPoints(d, k.sprite);
     ComPtr<ID3D12PipelineState> pso;
     if (FAILED(dev_->CreateGraphicsPipelineState(&d, IID_PPV_ARGS(&pso)))) LOGE("d3d12: pipeline creation failed");
+    if (pso) shader_cache::AddPipeline(shader_cache::Kind::D3D12, k);  // local change (MX Unleashed port)
     return pso;
 }
 
@@ -3122,6 +3143,7 @@ void D3D12Backend::Present(const Surface& front) {
     ReleaseOldTextures();
     ResetFrame();
     CountFps();
+    NoteFrame(!hold);  // local change (MX Unleashed port)
     if (diag::Perf()) LogPerf();
     ApplySettings();
 }

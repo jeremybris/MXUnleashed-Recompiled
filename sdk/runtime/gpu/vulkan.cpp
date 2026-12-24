@@ -31,7 +31,9 @@
 #include "gpu/capture.h"
 #include "gpu/render_hooks.h"
 #include "gpu/shader_builds.h"
+#include "gpu/shader_cache.h"
 #include "gpu/spirv.h"
+#include "gpu/stutter.h"
 #include "gpu/texturedumper.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -712,6 +714,8 @@ private:
     void BuildPipelineKey(const State& s, const Assembled& a, uint64_t vh, uint64_t ph, PsoKey& k);
     VkPipeline EnsurePipeline(const PsoKey& k, bool wait);
     void PostPipeline(const PsoKey& k, uint64_t hash);
+    void BuildPipeline(const PsoKey& k, uint64_t hash);
+    void PreparePipelines();
     void TakeBuiltPipelines();
     VkPipeline CreatePipeline(const PsoKey& k);
     VkShaderModule EnsurePointShader(bool sprite);
@@ -986,6 +990,7 @@ bool VulkanBackend::Init(uint32_t width, uint32_t height) {
         hooks_->Settings();
         hooks_->Reset(*this);
     }
+    PreparePipelines();
     return true;
 }
 
@@ -2628,6 +2633,10 @@ VkPipeline VulkanBackend::EnsurePipeline(const PsoKey& k, bool wait) {
 
 void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
     unfinished_ = true;
+    BuildPipeline(k, hash);
+}
+
+void VulkanBackend::BuildPipeline(const PsoKey& k, uint64_t hash) {
     if (!building_.insert(hash).second) return;
     PostBuild([this, k, hash] {
         VkPipeline p = CreatePipeline(k);
@@ -2635,6 +2644,17 @@ void VulkanBackend::PostPipeline(const PsoKey& k, uint64_t hash) {
         built_.emplace_back(hash, p);
         built_ready_ = true;
     });
+}
+
+// local change (MX Unleashed port): the pipelines of earlier runs, made before the title draws with them
+void VulkanBackend::PreparePipelines() {
+    size_t n = 0;
+    for (const PsoKey& k : shader_cache::Pipelines(shader_cache::Kind::Vulkan)) {
+        if (k.samples > 1 && k.samples != msaa_) continue;  // of another antialiasing setting
+        BuildPipeline(k, Hash(&k, sizeof(k)));
+        n++;
+    }
+    if (n) LOGR("Shader cache: preparing %zu pipelines", n);
 }
 
 void VulkanBackend::TakeBuiltPipelines() {
@@ -2716,6 +2736,7 @@ VkPipeline VulkanBackend::CreatePipeline(const PsoKey& k) {
                         .dynamic = std::span(kDrawDynamic, dynamic), .samples = k.samples};
     VkPipeline p = CreateGraphicsPipeline(parts);
     if (!p) LOGE("vulkan: pipeline creation failed");
+    if (p) shader_cache::AddPipeline(shader_cache::Kind::Vulkan, k);  // local change (MX Unleashed port)
     return p;
 }
 
@@ -3633,6 +3654,7 @@ void VulkanBackend::Present(const Surface& front) {
     ResetFrame();
     ReleaseOldTextures();
     CountFps();
+    NoteFrame(show);  // local change (MX Unleashed port)
     if (diag::Perf()) LogPerf();
     ApplySettings();
     if (cache_unsaved_ && std::chrono::steady_clock::now() - cache_t_.load() > kCacheIdle) SavePipelineCache();

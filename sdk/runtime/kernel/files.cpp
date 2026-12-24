@@ -6,6 +6,7 @@
 #include <fstream>
 #include <map>
 
+#include "core/diag.h"
 #include "kernel/disc.h"
 #include "kernel/kernel.h"
 #include "kernel/exports.h"
@@ -489,6 +490,7 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
     uint64_t pos = Offset(*f, off);
     if (f->fp) Seek(f->fp, pos);
     uint32_t n = 0;
+    auto start = std::chrono::steady_clock::now();  // local change (MX Unleashed port)
     while (n < len) {
         uint32_t at = pages ? R32(pages + n / 0x1000 * 8) + n % 0x1000 : buf + n;
         uint32_t chunk = pages ? std::min(len - n, 0x1000 - n % 0x1000) : len;
@@ -497,6 +499,10 @@ static uint32_t Transfer(const Args& a, bool write, uint32_t pages) {
                                : std::fread(HostPtr(at), 1, chunk, f->fp);
         n += uint32_t(done);
         if (done < chunk) break;
+    }
+    if (!write) {
+        diag::g_file_ns += uint64_t(std::chrono::nanoseconds(std::chrono::steady_clock::now() - start).count());
+        diag::g_file_bytes += n;
     }
     f->pos = pos + n;
     if (write && n < len) return Finish(*f, 0xC000007F, n, event, apc, apc_ctx, iosb);  // disk full

@@ -36,6 +36,7 @@
 #include "gpu/capture.h"
 #include "gpu/render_hooks.h"
 #include "gpu/shader_builds.h"
+#include "gpu/stutter.h"
 #include "gpu/texturedumper.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
@@ -2454,6 +2455,7 @@ void D3D11Backend::Present(const Surface& front) {
     PollLate();
     ReleaseOldTextures();
     CountFps();
+    NoteFrame(!hold);  // local change (MX Unleashed port)
     if (diag::Perf()) LogPerf();
     ApplySettings();
 }

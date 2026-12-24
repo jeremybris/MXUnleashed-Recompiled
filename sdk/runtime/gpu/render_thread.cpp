@@ -234,7 +234,9 @@ public:
         // the title records one frame while the one before it draws, on the GPU too: a GPU bound frame rate then paces
         // the game like a frame rate cap, and the frame times the game measures match the frames shown
         Wait(last_present_, WaitFor::Frame, nullptr);
+        auto gpu = Clock::now();  // local change (MX Unleashed port)
         if (presents_) inner_->WaitGpuFrame(presents_ - 1);
+        g_perf_title_gpu_ns += Ns(gpu);
         presents_++;
         last_present_ = id;
         if (!live_) return;
@@ -558,7 +560,9 @@ private:
             Batch* b;
             {
                 std::unique_lock lock(m_);
+                auto idle = Clock::now();  // local change (MX Unleashed port)
                 cv_.wait(lock, [&] { return stop_ || !queue_.empty(); });
+                g_perf_idle_ns += Ns(idle);
                 if (queue_.empty()) break;
                 b = queue_.front();
                 queue_.pop_front();

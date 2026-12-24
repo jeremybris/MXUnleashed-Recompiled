@@ -1,4 +1,6 @@
 #pragma once
+#include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 
@@ -19,5 +21,9 @@ inline const std::filesystem::path& CaptureDir() {
     }();
     return dir;
 }
+
+// local change (MX Unleashed port): for the stutter log
+inline std::atomic<uint64_t> g_file_ns{0}, g_file_bytes{0};  // the title's file reads
+inline std::atomic<bool> g_paused{false};                    // the title was held while its window had no focus
 
 }  // namespace diag

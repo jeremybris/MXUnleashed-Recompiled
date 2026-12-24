@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include "app/app.h"
+#include "gpu/stutter.h"
 #include "kernel/kernel.h"
 
 #ifndef NOMINMAX
@@ -266,6 +267,7 @@ void Relaunch(const char* exe) {
 }
 
 void Shutdown(int code) {
+    gpu::LogStutters();  // local change (MX Unleashed port)
     LOGR("Exit (%d)", code);
     logx::Flush();
     std::_Exit(code);

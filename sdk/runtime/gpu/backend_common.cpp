@@ -14,6 +14,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "gpu/capture.h"
+#include "gpu/stutter.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 
@@ -817,6 +818,7 @@ void LogPerf() {
              p.targets / n, p.rtups / n, p.shrinks / n, p.syncs / n, p.lates / n,
              (unsigned long long)p.shaders, (unsigned long long)p.psos);
         g_perf = Perf{};
+        PerfWasReset();  // local change (MX Unleashed port)
         perf_start = PerfClock::now();
         perf_frames = 0;
     }

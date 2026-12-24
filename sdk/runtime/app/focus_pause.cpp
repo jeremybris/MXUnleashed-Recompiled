@@ -10,6 +10,7 @@
 
 #include "app/app.h"
 #include "audio/audio.h"
+#include "core/diag.h"
 #include "kernel/kernel.h"
 
 namespace xnet {
@@ -38,6 +39,7 @@ void WaitForFocus() {
     audio::SetPaused(true);
     kernel::HoldGuestTime(true);
     while (ShouldPause()) Sleep(kPollMs);
+    diag::g_paused = true;  // local change (MX Unleashed port)
     kernel::HoldGuestTime(false);
     audio::SetPaused(false);
 }
