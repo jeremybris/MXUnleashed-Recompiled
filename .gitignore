@@ -4,6 +4,8 @@
 *.zip
 *.pdb
 *.exe
+*.so
+*.tar.xz
 *.obj
 *.o
 

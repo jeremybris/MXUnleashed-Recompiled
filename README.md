@@ -2,7 +2,7 @@
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
-An unofficial native PC port of the original Xbox version of MX Unleashed (USA), made by static recompilation with [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp).
+An unofficial native Windows and Linux port of the original Xbox version of MX Unleashed (USA), made by static recompilation with [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp).
 
 > [!NOTE]
 > This project does not include any game assets. You must provide the files from your own legally acquired copy of the game to install or build.
@@ -32,7 +32,7 @@ Keyboard: W A S D is the left stick, the arrows the D-pad, Space A (throttle, se
 ## Installation
 
 - Put your game files in the `assets` folder. This can be an ISO, or the extracted data files.
-- Run `MXUnleashed.exe`. The first start compiles the game's code for your PC, this only happens once.
+- Run `MXUnleashed.exe`, or on Linux `./MXUnleashed`. The first start compiles the game's code for your PC, this only happens once.
 - **Quit**, the last entry of the main menu, closes the game after asking. In a race, the pause menu's own Quit goes back to the main menu first.
 - Recomp settings are in the game's own menu: Options, then the right trigger once, to the **Recomp** page. Up and down scroll through the rows, left and right change one, X puts all of them back to their defaults. Changes are made at once and saved.
 - The Settings overlay, opened with F10 by default, has the same settings and also works during a race.
@@ -78,22 +78,35 @@ Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble.
 - **Shader Cache** - Shaders are kept in `shadercache` once built, so each one can hold up the game only the first time. It starts over with each new version of the game, and deleting the folder is safe.
 - **Stutter Log** - `logs/mxunleashed.log` gets a line for each frame that takes much longer than the ones before it, with what held it up. The log of the run before is kept as `mxunleashed_previous.log`.
 
+## Linux
+
+`MXUnleashed-<version>-Linux-x64.tar.xz` is a native build for 64-bit Linux with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 or later). Unpack it with `tar -xf`, put your game in its `assets` folder or pass `--game <path>`, and run `./MXUnleashed`. The compiler for the first start comes with it, in `compiler/llvm`; without that folder the system's `clang` and `lld` are used.
+
+The settings, menus and keys are those of the Windows build, and saves are the same files: copy the `hdd` folder across to carry on. What differs:
+
+- The renderer is always Vulkan (1.3).
+- There is no HDR output yet; its rows say Not Supported.
+- There is no boot splash.
+- The window, input and sound go through SDL 3: X11 or Wayland, and PipeWire, PulseAudio or ALSA.
+
+The Linux build is new. It was checked on Ubuntu with scripted input, on virtual displays with Vulkan drawn by the processor: setup, menus, the Recomp page, F10, the keyboard, the start of a Supercross race (X11 and Wayland), sound recorded to a file, pausing without the focus, and quitting. Not checked: a real graphics card or desktop, speakers, controllers, more than one monitor, and the Steam Deck.
+
 ## RecompLauncher
 
-`recomplauncher.json`, at the top of each release zip, lets [RecompLauncher](https://recomplauncher.com) set the game up: you pick your disc image or game folder, the launcher builds the game's code from it, and the settings show on the game's page. For that the exe takes:
+`recomplauncher.json`, at the top of each release, lets [RecompLauncher](https://recomplauncher.com) set the game up: you pick your disc image or game folder, the launcher builds the game's code from it, and the settings show on the game's page. For that the exe takes:
 
 - `--game <path>` (or `--game=<path>`): your copy, a disc image (.iso) or the folder with `default.xbe`, in place of the `assets` folder.
 - `--prepare`: builds the game's code without a window, prints `progress <0-1> <text>` lines, and exits with 0 when it is built or already was.
 - `RECOMPLAUNCHER_DATA` in the environment: the folder for everything the game writes (`settings.toml`, `hdd` with the saves, `logs`, `CrashDumps`, `textures`, and `cache` for the shader cache) instead of the exe's own folder.
 
-Without them nothing changes. Checked on Windows by running these commands as the launcher would, not yet in RecompLauncher itself, nor through Proton on Linux or the Steam Deck.
+Without them nothing changes. Checked on Windows and Linux by running these commands as the launcher would, not yet in RecompLauncher itself, nor through Proton.
 
 ## System Requirements
 
 ### Minimum
 - **OS**
-  - Windows 10 64-bit
-- **GPU** with support for Direct3D 12, Direct3D 11 or Vulkan 1.3
+  - Windows 10 64-bit, or 64-bit Linux with glibc 2.35
+- **GPU** with support for Direct3D 12, Direct3D 11 or Vulkan 1.3 (on Linux, Vulkan 1.3)
 
 ## Building
 
@@ -109,6 +122,9 @@ Install Visual Studio 2022 with **Desktop development with C++**, **C++ Clang to
 ### 4. Build the Project
 Run `build.bat`. The first build recompiles the game and takes a while. The exe is written to `out\build\release`.
 
+### On Linux
+Install the packages listed at the top of `build.sh`, then run `./build.sh`. The executable is written to `out/build/linux-release`.
+
 ## Credits
 
 - [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp), the recompiler and runtime this is built on.
@@ -119,6 +135,8 @@ Run `build.bat`. The first build recompiles the game and takes a while. The exe 
 
 - `config/game.toml` holds the library addresses. It was completed by hand, so do not write it again with `xbe_symbols`.
 - `src/game/hooks.cpp` holds the replaced game functions.
-- `sdk` is Xbox XBE Recomp at `d4a5888` with this port's fixes already in it (MIT, see `sdk/LICENSE`). `config/sdk-local-changes.patch` holds the same fixes as a patch: 30 fps pacing, two stream sound calls, shader programs loaded over the running one, depth in shaders that leave it unscaled, the HDTV cable that enables 480p and widescreen, the widescreen setting, the HDR sliders, the hidden mouse cursor idle input for controller ports with nothing in them, `--game`, `--prepare` and `RECOMPLAUNCHER_DATA`, the stutter log, and the shader cache. The rest is debug output.
+- `sdk` is Xbox XBE Recomp at `d4a5888` with this port's fixes already in it (MIT, see `sdk/LICENSE`). `config/sdk-local-changes.patch` holds the same fixes as a patch: 30 fps pacing, two stream sound calls, shader programs loaded over the running one, depth in shaders that leave it unscaled, the HDTV cable that enables 480p and widescreen, the widescreen setting, the HDR sliders, the hidden mouse cursor, idle input for controller ports with nothing in them, `--game`, `--prepare` and `RECOMPLAUNCHER_DATA`, the stutter log, the shader cache, and Linux. The rest is debug output.
+- Linux: `sdk/runtime/app/linux.cpp` is the window, `app/game_code_posix.cpp` the first start's build, `audio/sdl_audio.cpp` the sound output, and `compat/linux` stands in for the Windows headers the shared code includes.
+- `./release.sh v1.0.0 --llvm /usr/lib/llvm-15` packs `MXUnleashed-v1.0.0-Linux-x64.tar.xz` with that LLVM's clang and lld. Build it on the oldest system it should run on.
 - `release.bat v1.0.0` packs `MXUnleashed-v1.0.0-Windows-x64.zip`, with `recomplauncher.json` at its top. When a setting is added or renamed, change that file too.
 - `tools/capture.ps1` runs the game with scripted input and saves frames. The input scripts it is given are kept in a local `analysis` folder that is not in the repository.

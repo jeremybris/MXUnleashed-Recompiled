@@ -11,6 +11,9 @@
 #include "core/log.h"
 #include "gpu/capture.h"
 #include "kernel/kernel.h"
+#ifndef _WIN32
+#include <windows.h>  // compat/linux: _wfopen
+#endif
 
 namespace dsound {
 

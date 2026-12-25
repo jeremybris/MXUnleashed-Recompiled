@@ -89,6 +89,8 @@ std::filesystem::path GameArg();
 bool PrepareMode();
 void Say(const std::string& line);  // a line on standard output, UTF-8, for the launcher that started a --prepare run
 std::string Utf8(const std::wstring& text);
+void Tell(const wchar_t* text);  // an error the player must see, in a box
+bool Ask(const wchar_t* text);   // a warning the player answers Yes or No to; No is the default
 // the game in assets (game_files.cpp): its folder and this executable's xbe, from the extracted files or a disc
 // image (.iso), which it mounts as D:; false after telling the player what is missing
 struct GameFiles {
@@ -102,8 +104,21 @@ std::string Sha1(const std::vector<uint8_t>& data);  // lower case hex
 bool PrepareGameCode(const GameFiles& game);
 // --prepare: the same build without a window; the exit code, 0 when the code is built or already was
 int PrepareGameCodeOnly(const GameFiles& game);
+#ifndef _WIN32
+// Linux: the window is SDL's, which the Vulkan renderer reaches through these
+std::vector<const char*> VulkanInstanceExtensions();
+bool CreateVulkanSurface(void* instance, void* surface_out);  // VkInstance, VkSurfaceKHR*
+Mode WindowPixels();  // the window's drawable size, 0 x 0 while minimized
+void UiNewFrame();    // ImGui's platform frame
+std::vector<std::string> Arguments();  // the command line after the program
+std::string ExeStem();                 // the executable's file name
+std::vector<Mode> DisplayModes(const std::string& device);  // a Monitor's, smallest first
+bool InBackground();   // the window lost the keyboard focus or is minimized
+bool KeyHeld(int vk);  // any thread: a key by its Windows code, none while the window has no focus
+#endif
 int Instance();  // --instance N on the command line, 0 without: a second copy on this PC for system link tests
-void* Window();  // HWND
+void* Window();  // HWND; SDL_Window* on Linux
+void Quit();     // any thread: closes the game window, which ends the game
 // boot splash: GameInfo::splash .bmp or .png beside the exe, up before the game window
 bool OpenSplash();        // window thread, at launch; false without one, and the game window opens at once
 void SplashFirstFrame();  // the game's first Swap: waits out the splash's minimum, then opens the game window

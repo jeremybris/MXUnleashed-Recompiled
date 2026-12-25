@@ -572,7 +572,7 @@ X86_FUNC(sub_00107D60) {
         return;
     }
     if (s_asking && R32(R32(R32(ctx.esp + 4)) + kPopupAnswer))
-        PostMessageW(static_cast<HWND>(app::Window()), WM_CLOSE, 0, 0);  // as the window's own close button
+        app::Quit();  // as the window's own close button
     s_asking = false;
     Return(ctx, 0, 1);
 }

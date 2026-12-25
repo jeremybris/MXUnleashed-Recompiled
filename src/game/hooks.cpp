@@ -5,6 +5,9 @@
 #include "gpu/state.h"
 #include "xdk/d3d8.h"
 #include "xdk/hle.h"
+#ifndef _WIN32
+#include <windows.h>  // compat/linux: _stricmp
+#endif
 
 using namespace kernel;
 

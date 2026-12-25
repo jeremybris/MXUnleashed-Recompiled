@@ -34,7 +34,8 @@
   ],
   "start": {
     "program": [
-      "MXUnleashed.exe"
+      "MXUnleashed.exe",
+      "MXUnleashed"
     ],
     "args": [
       "--game={input:game}"
@@ -42,7 +43,8 @@
   },
   "prepare": {
     "program": [
-      "MXUnleashed.exe"
+      "MXUnleashed.exe",
+      "MXUnleashed"
     ],
     "args": [
       "--prepare",
@@ -50,7 +52,6 @@
     ],
     "label": "Building the game's code from your copy",
     "done": [
-      "{install}/MXUnleashed.dll",
       "{install}/MXUnleashed_built.txt"
     ]
   },
@@ -112,9 +113,15 @@
         "vulkan": "1.3"
       }
     },
+    "linux": {
+      "glibc": "2.35",
+      "graphics": {
+        "vulkan": "1.3"
+      }
+    },
     "minimum": {
-      "os": "Windows 10 64-bit",
-      "gpu": "Support for Direct3D 12, Direct3D 11 or Vulkan 1.3"
+      "os": "Windows 10 64-bit, or 64-bit Linux with glibc 2.35",
+      "gpu": "Support for Direct3D 12, Direct3D 11 or Vulkan 1.3 (Vulkan 1.3 on Linux)"
     }
   },
   "looks": {

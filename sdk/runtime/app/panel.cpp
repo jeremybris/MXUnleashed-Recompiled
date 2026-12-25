@@ -186,7 +186,11 @@ std::string MonitorText(const Monitor& m) {
 }
 
 // smallest first so Left steps down
-std::vector<Mode> ReadModes(const std::wstring& monitor) {
+#ifndef _WIN32
+std::vector<Mode> ReadModes(const std::string& monitor) { return DisplayModes(monitor); }
+#else
+std::vector<Mode> ReadModes(const std::string& device) {
+    std::wstring monitor(device.begin(), device.end());
     std::vector<Mode> modes;
     DEVMODEW dm{};
     dm.dmSize = sizeof(dm);
@@ -201,11 +205,12 @@ std::vector<Mode> ReadModes(const std::wstring& monitor) {
     });
     return modes;
 }
+#endif
 
 const std::vector<Mode>& Modes(const std::string& monitor) {
     static std::map<std::string, std::vector<Mode>> cache;
     auto [it, fresh] = cache.try_emplace(monitor);
-    if (fresh) it->second = ReadModes(std::wstring(monitor.begin(), monitor.end()));
+    if (fresh) it->second = ReadModes(monitor);
     return it->second;
 }
 
@@ -249,14 +254,22 @@ bool* ToggleFlag(Settings& s, RowId id) {
 
 // Direct3D 12 needs a feature level 11_0 device on the dedicated GPU, Vulkan a 1.3 one; each asked once
 bool Offered(Renderer r) {
+#ifndef _WIN32
+    return r == Renderer::Vulkan;  // Linux has the one
+#else
     static const bool d3d12 = gpu::D3D12Supported();
     static const bool vulkan = gpu::VulkanSupported();
     if (r == Renderer::D3D12) return d3d12;
     return r != Renderer::Vulkan || vulkan;
+#endif
 }
 
 // Direct3D 11 always starts: the row has a choice when another renderer does too
-bool RendererChoice() { return Offered(Renderer::D3D12) || Offered(Renderer::Vulkan); }
+bool RendererChoice() {
+    int offered = 0;
+    for (Renderer r : kRenderers) offered += Offered(r);
+    return offered > 1;
+}
 
 // the setting's renderer in kRenderers, the one the game swaps to at its next frame
 int RendererIndex(const Settings& s) {
@@ -749,9 +762,11 @@ void Toggle() {
 
 void Draw(double) {
     ImGuiIO& io = ImGui::GetIO();
-    // the cursor is ImGui's only over the panel
+#ifdef _WIN32
+    // the cursor is ImGui's only over the panel. Linux: the window thread alone may touch it (app/linux.cpp)
     if (IsOpen()) io.ConfigFlags &= ~ImGuiConfigFlags_NoMouseCursorChange;
     else io.ConfigFlags |= ImGuiConfigFlags_NoMouseCursorChange;
+#endif
     static bool was_open = false;
     if (IsOpen() != was_open) {
         was_open = !was_open;

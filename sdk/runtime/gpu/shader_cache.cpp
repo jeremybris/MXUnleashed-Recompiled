@@ -2,8 +2,15 @@
 #include "gpu/shader_cache.h"
 
 #include <d3dcompiler.h>
+#ifdef _WIN32
 #include <io.h>
 #include <share.h>
+#else
+#include <fcntl.h>
+#include <sys/file.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
 
 #include <cstdio>
 #include <cstring>
@@ -45,6 +52,7 @@ struct RecordHead {
 
 uint64_t Check(const RecordHead& r, const void* data) { return Hash(data, r.size, Hash(&r, offsetof(RecordHead, check))); }
 
+#ifdef _WIN32
 FileHead ThisBuild() {
     const auto* base = reinterpret_cast<const uint8_t*>(GetModuleHandleW(nullptr));
     const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(base + reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
@@ -53,6 +61,45 @@ FileHead ThisBuild() {
     h.image = nt->OptionalHeader.SizeOfImage;
     return h;
 }
+
+std::filesystem::path ExeName() {
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    return std::filesystem::path(exe).stem();
+}
+
+FILE* OpenToRead(const std::filesystem::path& path) { return _wfsopen(path.c_str(), L"rb", _SH_DENYNO); }
+
+// to add to its first good bytes, the rest cut off; null while another copy of the game has it open so
+FILE* OpenToAdd(const std::filesystem::path& path, size_t good, size_t size) {
+    FILE* f = _wfsopen(path.c_str(), good ? L"r+b" : L"wb", _SH_DENYWR);
+    if (f && good && good < size) _chsize(_fileno(f), long(good));
+    return f;
+}
+#else
+FileHead ThisBuild() {
+    FileHead h;
+    struct stat st {};
+    if (!stat("/proc/self/exe", &st)) {
+        h.built = uint32_t(st.st_mtim.tv_sec);
+        h.image = uint32_t(st.st_size);
+    }
+    return h;
+}
+
+std::filesystem::path ExeName() { return app::ExeStem(); }
+
+FILE* OpenToRead(const std::filesystem::path& path) { return std::fopen(path.c_str(), "rbe"); }
+
+FILE* OpenToAdd(const std::filesystem::path& path, size_t good, size_t) {
+    int fd = open(path.c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    if (fd < 0) return nullptr;
+    // the lock goes with the descriptor, however the run ends
+    FILE* f = !flock(fd, LOCK_EX | LOCK_NB) && !ftruncate(fd, off_t(good)) ? fdopen(fd, "r+b") : nullptr;
+    if (!f) close(fd);
+    return f;
+}
+#endif
 
 class Store {
 public:
@@ -113,11 +160,10 @@ private:
         std::error_code ec;
         std::filesystem::path dir = app::DataDir() / (app::DataDir() == app::ExeDir() ? "shadercache" : "cache");
         std::filesystem::create_directories(dir, ec);
-        wchar_t exe[MAX_PATH];
-        GetModuleFileNameW(nullptr, exe, MAX_PATH);
-        std::filesystem::path path = dir / (std::filesystem::path(exe).stem().wstring() + L"_shaders.bin");
+        std::filesystem::path path = dir / ExeName();
+        path += "_shaders.bin";
         std::vector<uint8_t> data;
-        if (FILE* f = _wfsopen(path.c_str(), L"rb", _SH_DENYNO)) {
+        if (FILE* f = OpenToRead(path)) {
             uint64_t size = std::filesystem::file_size(path, ec);
             if (!ec && size <= kMostBytes + kMostRecord) data.resize(size_t(size));
             data.resize(std::fread(data.data(), 1, data.size(), f));
@@ -125,10 +171,8 @@ private:
         }
         size_t good = Load(data);
         // a second copy of the game running at once reads the file and leaves the writing to the first
-        file_ = _wfsopen(path.c_str(), good ? L"r+b" : L"wb", _SH_DENYWR);
+        file_ = OpenToAdd(path, good, data.size());  // what follows a damaged record goes
         if (file_ && good) {
-            // what follows a damaged record goes
-            if (good < data.size()) _chsize(_fileno(file_), long(good));
             std::fseek(file_, 0, SEEK_END);
             bytes_ = good;
         } else if (file_) {

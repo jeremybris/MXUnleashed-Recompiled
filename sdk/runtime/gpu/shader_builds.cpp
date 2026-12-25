@@ -79,6 +79,11 @@ void DropBuilds() {
 
 ComPtr<ID3DBlob> ShaderBuilds::CompileDxbc(const std::string& src, const std::string& entry,
                                            const std::string& profile, std::string& errors) {
+#ifndef _WIN32
+    (void)src, (void)entry, (void)profile;
+    errors = "only Windows compiles for Direct3D";
+    return nullptr;
+#else
     ComPtr<ID3DBlob> code;
     ComPtr<ID3DBlob> err;
     HRESULT hr = D3DCompile(src.data(), src.size(), nullptr, nullptr, nullptr, entry.c_str(), profile.c_str(),
@@ -86,6 +91,7 @@ ComPtr<ID3DBlob> ShaderBuilds::CompileDxbc(const std::string& src, const std::st
     if (SUCCEEDED(hr)) return code;
     if (err) errors = static_cast<const char*>(err->GetBufferPointer());
     return nullptr;
+#endif
 }
 
 uint64_t ShaderBuilds::Register(std::string src, const char* entry, const char* profile) {
