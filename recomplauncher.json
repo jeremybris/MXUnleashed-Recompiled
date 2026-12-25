@@ -39,7 +39,10 @@
     ],
     "args": [
       "--game={input:game}"
-    ]
+    ],
+    "env": {
+      "WINEDLLOVERRIDES": "d3dcompiler_47=n,b"
+    }
   },
   "prepare": {
     "program": [
@@ -342,7 +345,7 @@
     {
       "id": "hdr",
       "label": "HDR output",
-      "help": "Used when Windows HDR is on for the display.",
+      "help": "Used when Windows HDR is on for the display. The Linux build has no HDR.",
       "group": "Display",
       "choices": [
         {
@@ -687,7 +690,7 @@
     {
       "id": "renderer",
       "label": "Renderer",
-      "help": "What the game draws with. Change it only if the picture is wrong or the game does not start.",
+      "help": "What the game draws with. Change it only if the picture is wrong or the game does not start. The Linux build always uses Vulkan.",
       "group": "Advanced",
       "choices": [
         {
