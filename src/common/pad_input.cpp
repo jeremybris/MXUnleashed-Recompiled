@@ -114,9 +114,13 @@ int16_t Axis(int dir, int16_t current) { return dir > 0 ? 32767 : dir < 0 ? -327
 #include "app/panel.h"
 
 void MxApplyWidescreen();  // src/game/recomp_menu.cpp
+void MxApplyCheats();
 
 void MxPadInput(int port, input::Pad& p) {
-    if (port == 0) MxApplyWidescreen();
+    if (port == 0) {
+        MxApplyWidescreen();
+        MxApplyCheats();
+    }
     if (app::panel::IsOpen()) {  // the settings have the controller and the keyboard: the game sees an idle pad
         app::panel::Pad(port, p);
         if (port == 0) p.connected = true;

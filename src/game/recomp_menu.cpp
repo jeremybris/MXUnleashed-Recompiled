@@ -23,7 +23,9 @@
 using namespace kernel;
 
 uint32_t g_widescreen = 0;  // widescreen in the settings file: 0 follows the output, 1 on, 2 off
+uint32_t g_cheats = 0;      // cheats in the settings file: one bit for each cheat that is on, see Cheat below
 extern bool g_skip_intros;  // hooks.cpp
+void MxApplyCheats();       // below
 
 // Widescreen
 
@@ -345,8 +347,11 @@ X86_FUNC(sub_00064680) {
     __imp__sub_00064680(ctx, base);
 }
 
+static void RenameCheatCodes(X86Context& ctx);  // below
+
 // Options opens
 X86_FUNC(sub_0011C9E0) {
+    RenameCheatCodes(ctx);
     uint32_t nav = ctx.ecx, pages = nav + kNavPages;
     s_nav = nav;
     if (R32(pages) != R32(pages + kRecompSlot * 4)) {
@@ -576,3 +581,220 @@ X86_FUNC(sub_00107D60) {
     s_asking = false;
     Return(ctx, 0, 1);
 }
+
+// Cheats: the Options menu's Cheat Codes page, with each cheat turned on and off in place of its code entered.
+//
+// The game has a flag for each of its ten cheats with every career, which its race menus read and its save leaves
+// out. Its codes for tracks, classes and machines also mark them as earned in the career, and the one for everything
+// marks every race as won, for good. Here the switches are kept in the settings file, for all careers, and a cheat
+// only opens the locks while it is on: what the career has earned is left alone, and is what stays open when the
+// cheat is turned off
+
+namespace {
+
+enum Cheat { kSupercross, kNationals, kFreestyle, kProPhysics, kExpertAI, kMachines, k50cc, k500cc, kEverything,
+             kAIBowling, kCheats };
+
+constexpr uint32_t kGame = 0x3050B0, kGameSettings = 0x3EC, kGameStore = 0x3F4, kGameCareer = 0x40C;
+constexpr uint32_t kGameBowling = 0x5A4;
+constexpr uint32_t kSettingsCheats = 0x0C, kFirstCheat = 0x58, kCareerSlot = 0xD0, kCareerEarned = 0xC8;
+
+// the flags of the career in use, set as the switches are; 0 before the game has made them
+uint32_t CheatFlags() {
+    uint32_t game = R32(kGame);
+    uint32_t settings = game ? R32(game + kGameSettings) : 0, career = game ? R32(game + kGameCareer) : 0;
+    uint32_t cheats = settings ? R32(settings + kSettingsCheats) : 0;
+    if (!cheats || !career) return 0;
+    uint32_t flags = cheats + kFirstCheat + R32(career + kCareerSlot) * kCheats * 4;
+    for (uint32_t c = 0; c < kCheats; c++) W32(flags + c * 4, g_cheats >> c & 1);
+    return flags;
+}
+bool CheatOn(uint32_t flags, int cheat) { return R32(flags + uint32_t(cheat) * 4) != 0; }
+
+// What can be earned or bought is in the store: ten categories of items, each with its own lock
+constexpr uint32_t kStoreCount = 0x04, kStoreCategories = 0x08, kCategoryCount = 0x0C, kCategoryItems = 0x10;
+constexpr uint32_t kItemTrack = 0x0C, kItemLocked = 0x18, kItemIndex = 0x1C, kItemCategory = 0x20;
+constexpr uint32_t kTrackLocked = 0x0C;               // a track or class has a lock of its own, kept the same
+constexpr uint32_t kEarned = 0x58, kEarnedRow = 50;  // in the career, by category and item
+
+std::vector<uint32_t> s_opened;  // items that are open for a cheat alone
+int s_closed = 0;                // held shut, see TrueLocks
+
+int CheatFor(uint32_t category, uint32_t index) {
+    switch (category) {
+        case 0: return kMachines;
+        case 1: return index ? k500cc : k50cc;
+        case 2: return kSupercross;
+        case 3: return kNationals;
+        case 4: return kFreestyle;
+        default: return kEverything;  // the activities of the freestyle tracks
+    }
+}
+
+void SetLock(uint32_t item, uint32_t locked) {
+    W32(item + kItemLocked, locked);
+    if (uint32_t track = R32(item + kItemTrack)) W32(track + kTrackLocked, locked);
+}
+
+// closes what is open for a cheat that is off, or with all for any cheat
+void CloseLocks(uint32_t flags, bool all) {
+    uint32_t earned = R32(R32(R32(kGame) + kGameCareer) + kCareerEarned);
+    size_t kept = 0;
+    for (uint32_t item : s_opened) {
+        uint32_t category = R32(item + kItemCategory), index = R32(item + kItemIndex);
+        if (!all && CheatOn(flags, CheatFor(category, index)))
+            s_opened[kept++] = item;
+        else
+            SetLock(item, !R32(earned + kEarned + (category * kEarnedRow + index) * 4));
+    }
+    s_opened.resize(kept);
+}
+
+void OpenLocks(uint32_t flags) {
+    uint32_t store = R32(R32(kGame) + kGameStore);
+    for (uint32_t c = 0; store && c < R32(store + kStoreCount); c++) {
+        uint32_t category = R32(store + kStoreCategories + c * 4);
+        for (uint32_t i = 0; i < R32(category + kCategoryCount); i++) {
+            uint32_t item = R32(category + kCategoryItems + i * 4);
+            if (!item || !R32(item + kItemLocked)) continue;
+            if (!CheatOn(flags, CheatFor(R32(item + kItemCategory), R32(item + kItemIndex)))) continue;
+            SetLock(item, 0);
+            if (std::find(s_opened.begin(), s_opened.end(), item) == s_opened.end()) s_opened.push_back(item);
+        }
+    }
+}
+
+// The locks as the career has them, for the game's code that hands out what was earned: it passes over what is open
+struct TrueLocks {
+    TrueLocks() {
+        uint32_t flags = CheatFlags();
+        if (!s_closed++ && flags) CloseLocks(flags, true);
+    }
+    ~TrueLocks() {
+        uint32_t flags = CheatFlags();
+        if (!--s_closed && flags) OpenLocks(flags);
+    }
+};
+
+void SetCheat(int cheat, bool on) {
+    uint32_t bits = 1u << cheat;
+    if (cheat == kEverything) bits |= bits - 1;  // and all the others that unlock something
+    if (cheat < kEverything && !on) bits |= 1u << kEverything;
+    g_cheats = on ? g_cheats | bits : g_cheats & ~bits;
+    MxApplyCheats();
+    app::Save();
+}
+
+// The page: three rows, each with a cheat's name and, where its code was, its state
+constexpr uint32_t kCheatRow = 0xDC, kCheatIndex = 0xE0, kCheatCopies = 0xE4;  // selected; the page's own flags
+constexpr int kCheatRows = 3;
+
+void ShowCheats(X86Context& ctx, uint32_t page) {
+    uint32_t table = Table(ctx), flags = CheatFlags();
+    if (!table || !flags) return;
+    int first = int(R32(page + kCheatIndex)) - int(R32(page + kCheatRow));
+    for (int i = 0; i < kCheatRows; i++) {
+        std::string key = "STR_DYN_CHEAT_CODE_0" + std::to_string(i + 1);
+        SetString(ctx, table, FindString(table, key.c_str()), CheatOn(flags, first + i) ? "On" : "Off");
+    }
+    // the prompts: B Back is there, and A Toggle takes the place of X Enter
+    constexpr uint32_t kPrompts = 2, kPlace = 1, kButtonA = 0, kEnterCheat = 0x2DBA2C, kAccept = 0x36;
+    Call(ctx, 0xF2490, page, {kPrompts});
+    Call(ctx, 0xF94B0, page, {kPlace, kButtonA, kEnterCheat, kAccept});
+    SetString(ctx, table, FindString(table, "STR_NAVIGATION_BUTTON2_TEXT"), "Toggle");
+}
+
+// a string of the table that is only read, by one that is no longer
+void Reword(uint32_t table, const char* key, const char* text) {
+    int index = FindString(table, key);
+    if (index < 0) return;
+    char* old = reinterpret_cast<char*>(HostPtr(R32(Entry(table, index) + 4)));
+    if (std::strlen(text) <= std::strlen(old)) std::strcpy(old, text);
+}
+
+}  // namespace
+
+// the page's name, the line about it in the Options menu, and two of its cheats
+static void RenameCheatCodes(X86Context& ctx) {
+    uint32_t table = Table(ctx);
+    if (!table) return;
+    Reword(table, "STR_CHEAT_CODES", "Cheats");
+    Reword(table, "STR_OPTIONS_CHEAT_CODES", "Cheats");
+    Reword(table, "STR_OPTIONS_TICKERTEXT_CHEAT_CODES", "Need a little help?  Turn on cheats here");
+    Reword(table, "STR_UNLOCK_CAREER_COMPLETION", "Unlock All Bonuses");  // careers are not completed by it
+    Reword(table, "STR_UNLOCK_AI_BOWLING", "AI Bowling");
+}
+
+// The game's thread, each frame: a career that was loaded or started has its own cheats and locks
+void MxApplyCheats() {
+    uint32_t flags = CheatFlags();
+    if (!flags || s_closed) return;
+    CloseLocks(flags, false);
+    OpenLocks(flags);
+}
+
+X86_EXTERN_FUNC(__imp__sub_001234D0);
+X86_EXTERN_FUNC(__imp__sub_00123E80);
+X86_EXTERN_FUNC(__imp__sub_0009E370);
+X86_EXTERN_FUNC(__imp__sub_0013A0A0);
+
+// its rows are filled in
+X86_FUNC(sub_001234D0) {
+    uint32_t page = ctx.ecx;
+    if (uint32_t flags = CheatFlags())
+        for (uint32_t c = 0; c < kCheats; c++) W32(page + kCheatCopies + c * 4, R32(flags + c * 4));
+    __imp__sub_001234D0(ctx, base);
+    ShowCheats(ctx, page);
+}
+
+// (event): a button on it
+X86_FUNC(sub_00123E80) {
+    enum : uint32_t { kLeft = 0x32, kRight = 0x33, kUp = 0x34, kDown = 0x35, kAccept = 0x36, kEnter = 0x37 };
+    uint32_t page = ctx.ecx, event = R32(R32(ctx.esp + 4) + 4);
+    if (event == kLeft || event == kRight || event == kAccept || event == kEnter) {
+        uint32_t flags = CheatFlags();
+        if (flags && R32(R32(page + kPageShown) + 0x68) && s_nav && !R32(s_nav + kNavBusy)) {
+            int cheat = int(R32(page + kCheatIndex));
+            if (cheat >= 0 && cheat < kCheats) {
+                SetCheat(cheat, !CheatOn(flags, cheat));
+                Call(ctx, 0x1234D0, page, {});
+                Sound(ctx, 2);
+            }
+        }
+        Return(ctx, 0, 1);
+        return;
+    }
+    __imp__sub_00123E80(ctx, base);
+    if (event == kUp || event == kDown) ShowCheats(ctx, page);  // the game has put its own prompt back
+}
+
+// (career's earned items): sets every lock, for a career that was chosen or started
+X86_FUNC(sub_0009E370) {
+    s_opened.clear();
+    __imp__sub_0009E370(ctx, base);
+    MxApplyCheats();
+}
+
+// a race's physics are made. The game takes A.I. Bowling from the first career, whichever is in use
+X86_FUNC(sub_0013A0A0) {
+    __imp__sub_0013A0A0(ctx, base);
+    if (uint32_t flags = CheatFlags()) W32(R32(kGame) + kGameBowling, CheatOn(flags, kAIBowling));
+}
+
+// What hands out rewards: the screen after a career race, race leagues, machines, freestyle runs, hits and stunts,
+// freestyle careers and the last national
+#define MX_TRUE_LOCKS(name)              \
+    X86_EXTERN_FUNC(__imp__##name);      \
+    X86_FUNC(name) {                     \
+        TrueLocks locks;                 \
+        __imp__##name(ctx, base);        \
+    }
+MX_TRUE_LOCKS(sub_00106F90)
+MX_TRUE_LOCKS(sub_000BF680)
+MX_TRUE_LOCKS(sub_000BF840)
+MX_TRUE_LOCKS(sub_000BF900)
+MX_TRUE_LOCKS(sub_000BFA10)
+MX_TRUE_LOCKS(sub_000BFB30)
+MX_TRUE_LOCKS(sub_000BFF10)
+MX_TRUE_LOCKS(sub_000C05B0)
+#undef MX_TRUE_LOCKS

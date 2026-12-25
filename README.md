@@ -35,6 +35,7 @@ Keyboard: W A S D is the left stick, the arrows the D-pad, Space A (throttle, se
 - Run `MXUnleashed.exe`, or on Linux `./MXUnleashed`. The first start compiles the game's code for your PC, this only happens once.
 - **Quit**, the last entry of the main menu, closes the game after asking. In a race, the pause menu's own Quit goes back to the main menu first.
 - Recomp settings are in the game's own menu: Options, then the right trigger once, to the **Recomp** page. Up and down scroll through the rows, left and right change one, X puts all of them back to their defaults. Changes are made at once and saved.
+- Cheats are switches, with no codes to enter: Options, then the left trigger four times, to the **Cheats** page. A, left or right turns the selected one on or off. See [Cheats](#cheats).
 - The Settings overlay, opened with F10 by default, has the same settings and also works during a race.
 
 ## Features
@@ -43,6 +44,15 @@ These come from the recompiler's runtime. Those listed as not checked above are 
 
 ### Startup
 - **Skip Intros** - The THQ, Rainbow and intro movies and the safety warning are skipped at startup. Turn it off on the Recomp page to show them. Training videos are not affected.
+
+### Cheats
+The game's Cheat Codes page is now a page of ten on/off switches, all off by default: Supercross, National and Freestyle tracks, Pro Physics, Expert AI, all machines, 50cc bikes, 500cc bikes, all bonuses and AI Bowling.
+
+- A cheat opens things only while it is on. Turned off, only what the career has really earned stays open, and what is earned while a cheat is on is kept.
+- **Unlock All Bonuses** turns on every other unlock too, and opens the freestyle tracks' activities. Unlike the original code, it does not mark the career's races as won.
+- AI Bowling takes effect from the next race.
+- The switches are the same for every career. They are kept in `settings.toml` at once, without saving the game.
+- What was unlocked by entering a code in an earlier version was saved as earned, so it stays open.
 
 ### Display
 - **Monitor** - Picks the monitor the game shows on, for Fullscreen and Borderless (and where Windowed opens). Lists every connected monitor by its Windows number and desktop resolution.

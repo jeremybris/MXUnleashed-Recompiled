@@ -7,6 +7,7 @@ extern bool g_skip_intros;                      // src/game/hooks.cpp
 
 // src/game/recomp_menu.cpp
 extern uint32_t g_widescreen;
+extern uint32_t g_cheats;
 bool MxWidescreen(bool output);
 void MxAddPanelRows();
 
@@ -21,7 +22,8 @@ const app::GameInfo app::kGame = {
     .missing = L"Put the game in the assets folder: its disc image (.iso), or default.xbe with its folders beside it.",
     .images = {{"default.xbe", "MXUnleashed"}},  // each recompiled xbe and its exe, for title launches
     .options = {{"skip_intros", &g_skip_intros, nullptr},  // game settings kept in the settings file
-                {"widescreen", nullptr, &g_widescreen}},
+                {"widescreen", nullptr, &g_widescreen},
+                {"cheats", nullptr, &g_cheats}},
     .load = nullptr,                      // reads more from the settings file's toml::table
     .save = nullptr,                      // writes more into it
     .init = MxAddPanelRows,                     // after the settings load, before the window and boot
