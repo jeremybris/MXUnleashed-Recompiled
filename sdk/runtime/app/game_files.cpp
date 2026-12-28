@@ -50,6 +50,20 @@ bool Runs(const std::string& sha) {
     return false;
 }
 
+// extract-xiso turns one jump of the XDK's disc check (7D, jge) into EB, jmp, in each xbe it writes to an image or a
+// folder, unless told not to. The game is otherwise the same: with the jump put back the xbe is the one on the disc,
+// which this port is built from. False when the xbe has no such jump.
+bool UndoDiscPatch(std::vector<uint8_t>& xbe) {
+    static constexpr uint8_t kJump[] = {0xE8, 0xCA, 0xFD, 0xFF, 0xFF, 0x85, 0xC0, 0xEB};
+    bool found = false;
+    for (auto at = xbe.begin();; at += std::size(kJump)) {
+        at = std::search(at, xbe.end(), std::begin(kJump), std::end(kJump));
+        if (at == xbe.end()) return found;
+        at[std::size(kJump) - 1] = 0x7D;
+        found = true;
+    }
+}
+
 bool ReadHostFile(const fs::path& path, std::vector<uint8_t>& out) {
     std::ifstream f(path, std::ios::binary);
     if (!f) return false;
@@ -96,8 +110,14 @@ bool FindGame(GameFiles& game) {
     fs::path other_name;
     auto consider = [&](const fs::path& name, std::vector<uint8_t> xbe, std::unique_ptr<kernel::Disc> disc) {
         std::string sha = Sha1(xbe);
-        bool match = Runs(sha);
-        LOGR("Game: %s in %s, sha1 %s%s", IMAGE_XBE, name.string().c_str(), sha.c_str(), match ? "" : ", another release");
+        bool match = Runs(sha), converted = false;
+        if (!match)
+            if (std::vector<uint8_t> built = xbe; UndoDiscPatch(built) && Runs(Sha1(built))) {
+                xbe = std::move(built);
+                match = converted = true;
+            }
+        LOGR("Game: %s in %s, sha1 %s%s", IMAGE_XBE, name.string().c_str(), sha.c_str(),
+             converted ? ", patched by an image tool, used as on the disc" : match ? "" : ", another release");
         if (match) {
             game = {assets, std::move(xbe)};
             kernel::MountDisc(std::move(disc));
@@ -119,19 +139,26 @@ bool FindGame(GameFiles& game) {
         auto disc = std::make_unique<kernel::Disc>();
         std::string error;
         if (!disc->Open(iso, error)) {
-            LOGW("game: %s: %s", iso.string().c_str(), error.c_str());
+            LOGR("Game: %s: %s", iso.string().c_str(), error.c_str());
             continue;
         }
         if (!disc->Load(IMAGE_XBE, xbe)) {
-            LOGW("game: %s has no %s", iso.string().c_str(), IMAGE_XBE);
+            LOGR("Game: %s has no %s", iso.string().c_str(), IMAGE_XBE);
             continue;
         }
         if (consider(iso, std::move(xbe), std::move(disc))) return true;
     }
 
+    // the reason in the log too, which is all a player can send later
+    if (other_name.empty()) {
+        std::u8string place = (given.empty() ? assets : given).u8string();
+        if (place.empty()) LOGR("Game: not started: there is no %s folder", IMAGE_ASSETS);
+        else LOGR("Game: not started: no %s in %s", IMAGE_XBE, reinterpret_cast<const char*>(place.c_str()));
+    }
     if (PrepareMode()) {  // nobody to ask: the launcher shows the reason beside the player's pick
         Say(other_name.empty() ? "wrong-input game That is not a copy of the game: it has no " IMAGE_XBE "."
                                : "wrong-input game That is a different release of the game than this port was made for.");
+        if (!other_name.empty()) LOGR("Game: not started: another release");
         return false;
     }
     if (other_name.empty()) {
@@ -144,7 +171,10 @@ bool FindGame(GameFiles& game) {
     std::wstring text = other_name.filename().wstring() +
                         L" is a different release of the game than this build was made from, and will most likely "
                         L"crash.\n\nStart it anyway?";
-    if (!Ask(text.c_str())) return false;
+    if (!Ask(text.c_str())) {
+        LOGR("Game: not started: another release");
+        return false;
+    }
     game = std::move(other);
     kernel::MountDisc(std::move(other_disc));
     return true;
