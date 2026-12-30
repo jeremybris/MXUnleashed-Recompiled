@@ -189,7 +189,7 @@ uint32_t Allocate(X86Context& ctx, uint32_t size) { return CallGuest(ctx, 0x234B
 // in the game's table, and the game copies into them without looking: 13 for Game Settings' captions, too few for
 // these. They are made for at least kTextBytes (sub_00064680), and no text put on the page is longer
 constexpr uint32_t kTextBytes = 41;
-constexpr uint32_t kSmallest = 13;  // counters and the like, which are shorter still, are left as they are
+constexpr uint32_t kSmallest = 13;  // counters and the like, shorter still, are left as they are, see PortWrites
 
 uint32_t Table(X86Context& ctx) { return Call(ctx, 0x1DFA30, R32(0x33D43C), {0x2CC604}); }
 
@@ -297,6 +297,20 @@ void HideItems(X86Context& ctx) {
     }
 }
 
+// whether a string of the table is one that the port puts its own texts in: the settings page's values are made for as
+// little as "Off", and must hold a monitor's name
+bool PortWrites(X86Context& ctx, int index) {
+    uint32_t table = Table(ctx);
+    if (!table) return false;
+    for (const RowParts& row : kParts)
+        if (index == FindString(table, row.caption) || index == FindString(table, row.value)) return true;
+    for (const char* key : {"STR_DYN_OPTIONS_MENU_1", "STR_DYN_OPTIONS_MENU_2", "STR_DYN_OPTIONS_MENU_3",
+                            "STR_DYN_CHEAT_CODE_01", "STR_DYN_CHEAT_CODE_02", "STR_DYN_CHEAT_CODE_03",
+                            "STR_NAVIGATION_BUTTON2_TEXT"})
+        if (index == FindString(table, key)) return true;
+    return false;
+}
+
 // the hidden fourth row shown and the last moved below it, or back; the row the game may have greyed out ready again
 void LayOut(X86Context& ctx, uint32_t page, bool recomp) {
     static uint32_t pos = 0;
@@ -340,10 +354,14 @@ X86_EXTERN_FUNC(__imp__sub_00125050);
 X86_EXTERN_FUNC(__imp__sub_00118950);
 X86_EXTERN_FUNC(__imp__sub_00126F60);
 
-// (string, look, characters, index buffer): makes a text's buffers. 1E9A5C is where the texts of the string table do
+// (string, look, characters, index buffer): makes a text's buffers. 1E9A5C is where the texts of the string table do,
+// with their element in esi, which knows its string
 X86_FUNC(sub_00064680) {
+    constexpr uint32_t kElementString = 0x98;
     uint32_t characters = R32(ctx.esp + 12);
-    if (R32(ctx.esp) == 0x1E9A5C && characters >= kSmallest && characters < kTextBytes) W32(ctx.esp + 12, kTextBytes);
+    if (R32(ctx.esp) == 0x1E9A5C && characters < kTextBytes &&
+        (characters >= kSmallest || PortWrites(ctx, int(R32(ctx.esi + kElementString)))))
+        W32(ctx.esp + 12, kTextBytes);
     __imp__sub_00064680(ctx, base);
 }
 
